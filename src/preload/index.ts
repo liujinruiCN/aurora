@@ -87,6 +87,9 @@ const api: AuroraApi = {
   },
   models: {
     list: () => ipcRenderer.invoke(IPC.modelsList)
+  },
+  activity: {
+    summary: () => ipcRenderer.invoke(IPC.activitySummary)
   }
 }
 

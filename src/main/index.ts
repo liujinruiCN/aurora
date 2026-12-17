@@ -17,6 +17,7 @@ import {
   bindRecognition,
   bindRecognitionReveal,
   bindSettings,
+  bindStats,
   bindTts
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
@@ -31,6 +32,7 @@ import { createSherpaProvider } from './services/providers/tts-sherpa'
 import { createWhisperProvider } from './services/providers/whisper-cli'
 import { createRecognitionService } from './services/recognition'
 import { createSettingsService } from './services/settings'
+import { createStatsService } from './services/stats'
 import { createTtsService } from './services/tts'
 
 const MEDIA_SCHEME = 'aurora-media'
@@ -86,7 +88,8 @@ if (!app.requestSingleInstanceLock()) {
     const auroraDir = join(app.getPath('userData'), 'aurora')
     const settings = createSettingsService(auroraDir)
     bindSettings(ipcMain, settings)
-    bindPractice(ipcMain, createPracticeService(auroraDir))
+    const practice = createPracticeService(auroraDir)
+    bindPractice(ipcMain, practice)
     bindApp(ipcMain, {
       name: 'Aurora',
       version: app.getVersion(),
@@ -113,6 +116,8 @@ if (!app.requestSingleInstanceLock()) {
     bindLibraryUpdate(ipcMain, library)
     // 记录页（T9）：list/getTranscript/setCategory/removeRecord/sourceStatus/revealSource
     bindLibraryQueries(ipcMain, { library, shell })
+    // 学习活动聚合（Plan 4 T1）：仪表盘/日历/星罐共用 activity:summary
+    bindStats(ipcMain, createStatsService({ library, practice }))
     // 模型资产 list（T7 识别页引擎可用性提示；下载/导入留待设置页）
     bindModels(ipcMain, createModelManager(modelsDir))
     const recognition = createRecognitionService({

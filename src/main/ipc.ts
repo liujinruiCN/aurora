@@ -20,6 +20,7 @@ import type { MediaService } from './services/media'
 import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
 import type { SettingsService } from './services/settings'
+import type { StatsService } from './services/stats'
 import { sha256File, type TtsService } from './services/tts'
 
 export type IpcHandleLike = {
@@ -332,6 +333,11 @@ export interface ModelLister {
 /** models:list —— 模型资产状态（识别页可用性提示；T7 引入） */
 export function bindModels(ipc: IpcHandleLike, models: ModelLister): void {
   ipc.handle(IPC.modelsList, () => models.list())
+}
+
+/** activity:summary —— 学习活动聚合视图（Plan 4 T1，服务内 2s 缓存） */
+export function bindStats(ipc: IpcHandleLike, svc: StatsService): void {
+  ipc.handle(IPC.activitySummary, () => svc.summary())
 }
 
 const TTS_MAX_TEXT_CHARS = 20000

@@ -1,3 +1,4 @@
+import type { ActivitySummary } from './activity'
 import type { MediaInfo, PcmResult, PeaksResult } from './media'
 import type { PracticeRecord, PracticeReportInput } from './practice'
 import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognition'
@@ -35,7 +36,9 @@ export const IPC = {
   librarySourceStatus: 'library:sourceStatus',
   libraryRevealSource: 'library:revealSource',
   ttsSynthesize: 'tts:synthesize',
-  modelsList: 'models:list'
+  modelsList: 'models:list',
+  /** 学习活动聚合视图（Plan 4 T1）：仪表盘/日历/星罐共用，服务内 2s 缓存 */
+  activitySummary: 'activity:summary'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -130,5 +133,9 @@ export interface AuroraApi {
   models: {
     /** 模型资产状态列表（present 用于识别页引擎可用性提示；下载/导入为设置页能力） */
     list(): Promise<ModelStatus[]>
+  }
+  activity: {
+    /** 学习活动聚合（日明细 + 总量 + 连续天数），由主进程现算并短缓存 */
+    summary(): Promise<ActivitySummary>
   }
 }
