@@ -10,9 +10,9 @@
  * - synth 请求串行排队（OfflineTts.generate 为同步 CPU 密集，串行天然避免并发）；
  * - result.samples 以 Float32Array Transferable 回传（零拷贝，主进程负责 WAV 落盘）。
  */
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parentPort } from 'node:worker_threads'
 
 if (parentPort === null) {
@@ -67,6 +67,29 @@ function init(modelDir) {
   })
 }
 
+function encodeWav16(samples, sampleRate) {
+  const dataSize = samples.length * 2
+  const buffer = Buffer.alloc(44 + dataSize)
+  buffer.write('RIFF', 0)
+  buffer.writeUInt32LE(36 + dataSize, 4)
+  buffer.write('WAVE', 8)
+  buffer.write('fmt ', 12)
+  buffer.writeUInt32LE(16, 16)
+  buffer.writeUInt16LE(1, 20)
+  buffer.writeUInt16LE(1, 22)
+  buffer.writeUInt32LE(sampleRate, 24)
+  buffer.writeUInt32LE(sampleRate * 2, 28)
+  buffer.writeUInt16LE(2, 32)
+  buffer.writeUInt16LE(16, 34)
+  buffer.write('data', 36)
+  buffer.writeUInt32LE(dataSize, 40)
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]))
+    buffer.writeInt16LE(s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), 44 + i * 2)
+  }
+  return buffer
+}
+
 function synth(request) {
   const id = request.id
   try {
@@ -80,10 +103,14 @@ function synth(request) {
       typeof audio?.sampleRate === 'number' && audio.sampleRate > 0
         ? audio.sampleRate
         : DEFAULT_SAMPLE_RATE
-    // 复制出紧凑 Float32Array，保证 transfer 的 buffer 恰好承载采样
     const samples = new Float32Array(audio?.samples ?? [])
     if (samples.length === 0) throw new Error('sherpa tts returned no audio')
-    parentPort.postMessage({ type: 'result', id, samples, sampleRate }, [samples.buffer])
+    // WAV 编码与落盘都在 worker 内完成：Electron 打包态禁止 worker↔main 传
+    // TypedArray（"External buffers are not allowed"），故不跨界传采样数据。
+    mkdirSync(dirname(request.wavPath), { recursive: true })
+    writeFileSync(request.wavPath, encodeWav16(samples, sampleRate))
+    const durationMs = Math.max(0, Math.round((samples.length / sampleRate) * 1000))
+    parentPort.postMessage({ type: 'result', id, wavPath: request.wavPath, durationMs })
   } catch (err) {
     parentPort.postMessage({ type: 'error', id, message: errorMessage(err) })
   }
@@ -103,6 +130,6 @@ parentPort.on('message', (message) => {
   }
   if (message.type === 'synth') {
     // 串行队列：前一个合成结束后才开始下一个（错误已就地回传，不会中断队列）
-    queue = queue.then(() => synth(message))
+    queue = queue.then(() => synth(message)).catch(() => {})
   }
 })

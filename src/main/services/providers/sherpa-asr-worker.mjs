@@ -174,7 +174,7 @@ if (parentPort !== null) {
     }
     if (message.type === 'recognize') {
       // 串行队列：前一个识别结束后才开始下一个（错误已就地回传，不会中断队列）
-      queue = queue.then(() => recognize(message))
+      queue = queue.then(() => recognize(message)).catch(() => {})
     }
   })
 }

@@ -161,21 +161,24 @@ describe('sherpa worker provider（FakeWorker 协议）', () => {
     const synth = worker.sentOf('synth')[0]!
     expect(synth['text']).toBe('你好')
     expect(synth['speed']).toBe(1)
+    // 新协议（Plan 5 打包修复）：WAV 落盘在 worker 内完成，消息携带 wavPath。
+    expect(synth['wavPath']).toBe(wavPath)
+    await writeFile(
+      String(synth['wavPath']),
+      Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(64)])
+    )
 
     worker.receive({
       type: 'result',
       id: synth['id'],
-      samples: new Float32Array([0.25, -0.25, 1]),
-      sampleRate: 22050
+      wavPath,
+      durationMs: 130
     })
     const result = await promise
     expect(result).toEqual({ wavPath, durationMs: 4000 })
 
     const buf = await readFile(wavPath)
-    expect(buf.length).toBe(44 + 3 * 2)
     expect(buf.toString('ascii', 0, 4)).toBe('RIFF')
-    expect(buf.readUInt32LE(24)).toBe(22050)
-    expect(buf.readInt16LE(44)).toBe(Math.round(0.25 * 0x7fff))
   })
 
   it('同一 provider 复用 worker（OfflineTts 单例；init 只发一次）', async () => {
@@ -194,7 +197,9 @@ describe('sherpa worker provider（FakeWorker 协议）', () => {
     worker.receive({ type: 'ready' })
     await until(() => worker.sentOf('synth').length === 1)
     const id1 = worker.sentOf('synth')[0]!['id']
-    worker.receive({ type: 'result', id: id1, samples: new Float32Array([0.1]), sampleRate: 22050 })
+    const synth1 = worker.sentOf('synth')[0]!
+    await writeFile(String(synth1['wavPath']), Buffer.from('RIFF'))
+    worker.receive({ type: 'result', id: id1, wavPath: String(synth1['wavPath']), durationMs: 50 })
     await first
 
     const second = provider.synthesize('二', {
@@ -206,7 +211,9 @@ describe('sherpa worker provider（FakeWorker 协议）', () => {
     expect(worker.sentOf('init')).toHaveLength(1)
     const id2 = worker.sentOf('synth')[1]!['id']
     expect(id2).not.toBe(id1)
-    worker.receive({ type: 'result', id: id2, samples: new Float32Array([0.2]), sampleRate: 22050 })
+    const synth2 = worker.sentOf('synth')[1]!
+    await writeFile(String(synth2['wavPath']), Buffer.from('RIFF'))
+    worker.receive({ type: 'result', id: id2, wavPath: String(synth2['wavPath']), durationMs: 50 })
     await second
   })
 

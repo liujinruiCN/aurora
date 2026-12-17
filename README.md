@@ -77,6 +77,7 @@ OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo
 ## 已知限制
 
 - 播放引擎选择：容器/编码在 E1 白名单（mp3/wav/flac/ogg/opus/m4a/mp4/webm/mov/aac 且 Chromium 可解码）时走 HTMLMediaElement（E1，倍速保持不变调）；ape/wma/mkv/avi 等白名单外或未知编码回退 E2 PCM 变调速（SoXR 重采样）——E2 倍速播放会**变调**（无音高保持），提词器标题旁显示引擎提示徽标。
+- TTS 引擎（Ruling R8）：Electron 的 N-API 禁止 `napi_create_external_arraybuffer`，sherpa-onnx 的合成调用在 Electron 运行时必然失败，因此桌面端 TTS 固定使用 Windows 系统语音（SAPI）；sherpa MeloTTS 语音包与 worker 管线保留给非 Electron 内核/未来替代实现（node 侧测试与真实合成 IT 仍覆盖）。设置页模型管理中的 `tts-melo` 条目因此只影响非 Electron 场景，桌面端音色取决于系统中文/英文语音。
 - sherpa ASR（SenseVoice / Paraformer）不输出精确词级时间：段落/词级时间轴为按段近似分配（近似对齐），卡拉 OK 高亮据此近似渲染，可用舞台词编辑微调词边界。
 - sherpa ASR 解码已在 worker 线程执行（`sherpa-asr-worker.mjs`，主线程只做 IPC/结果转发，不再同步推理）；单次识别超时上限 120s，超时或 worker 崩溃按错误上报（不静默），超长音频建议先用媒体工具箱裁剪。
 - `paraformer-zh` 为可选引擎（归档约 950MB，默认不随包、不自动下载）：需在设置页「模型管理」下载或 `fetch-models.mjs paraformer-zh` 获取；未安装时识别页引擎下拉项禁用并提示原因。

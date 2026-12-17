@@ -62,8 +62,8 @@ export interface SherpaWorkerHandle {
 export type SherpaWorkerFactory = (workerPath: string) => SherpaWorkerHandle
 
 export interface SherpaAudio {
-  samples: Float32Array
-  sampleRate: number
+  wavPath: string
+  durationMs: number
 }
 
 /** 目录内查找 VITS 主模型：优先 model.onnx，其次首个 *.onnx */
@@ -212,8 +212,8 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
       type?: unknown
       id?: unknown
       message?: unknown
-      samples?: unknown
-      sampleRate?: unknown
+      wavPath?: unknown
+      durationMs?: unknown
     }
     if (msg.type === 'ready') {
       ready = true
@@ -231,16 +231,18 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
       if (entry === undefined) return
       pending.delete(id)
       clearTimeout(entry.timer)
-      const samples = msg.samples
-      if (!(samples instanceof Float32Array) || samples.length === 0) {
-        entry.reject(new Error(`${SHERPA_WORKER_FAILED}: empty audio`))
+      // worker 内完成 WAV 落盘（Electron 打包态禁止 TypedArray 跨界），只回传路径与时长
+      if (
+        typeof msg.wavPath !== 'string' ||
+        msg.wavPath.length === 0 ||
+        typeof msg.durationMs !== 'number' ||
+        !Number.isFinite(msg.durationMs) ||
+        msg.durationMs <= 0
+      ) {
+        entry.reject(new Error(`${SHERPA_WORKER_FAILED}: invalid audio result`))
         return
       }
-      const sampleRate =
-        typeof msg.sampleRate === 'number' && msg.sampleRate > 0
-          ? msg.sampleRate
-          : DEFAULT_SAMPLE_RATE
-      entry.resolve({ samples, sampleRate })
+      entry.resolve({ wavPath: msg.wavPath, durationMs: msg.durationMs })
       return
     }
     if (msg.type === 'error') {
@@ -267,6 +269,7 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
     try {
       spawned = factory(workerPath)
     } catch (err) {
+      console.error('[tts-worker] spawn threw:', workerPath, (err as Error)?.stack ?? errorMessage(err))
       return Promise.reject(new Error(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`))
     }
     worker = spawned
@@ -277,10 +280,12 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
       onMessage(message)
     })
     spawned.on('error', (err) => {
+      console.error('[tts-worker] error event:', (err as Error)?.stack ?? errorMessage(err))
       if (worker !== spawned) return
       killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
     })
     spawned.on('exit', (code) => {
+      console.error('[tts-worker] exit event:', code)
       if (worker !== spawned) return
       killWorker(
         `${SHERPA_WORKER_FAILED}: worker exited (${typeof code === 'number' ? code : 'unknown'})`
@@ -301,7 +306,7 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
   }
 
   /** 单次合成请求（超时按 worker 故障处理：拒绝全部在途并终止） */
-  function requestSynth(text: string, speed: number): Promise<SherpaAudio> {
+  function requestSynth(text: string, speed: number, wavPath: string): Promise<SherpaAudio> {
     const active = worker
     if (active === null) {
       return Promise.reject(new Error(`${SHERPA_WORKER_FAILED}: worker unavailable`))
@@ -313,7 +318,7 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
       }, timeoutMs)
       pending.set(id, { resolve, reject, timer })
       try {
-        active.postMessage({ type: 'synth', id, text, speed })
+        active.postMessage({ type: 'synth', id, text, speed, wavPath })
       } catch (err) {
         killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
       }
@@ -341,22 +346,17 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
           // 惰性启动 / 崩溃后的一次重启（重启再失败即抛 sherpa-worker-failed）
           await spawnWorker(modelDir)
         }
-        const audio = await requestSynth(text, 1)
-        if (!(audio.samples instanceof Float32Array) || audio.samples.length === 0) {
-          throw new Error('sherpa tts returned no audio')
+        const audio = await requestSynth(text, 1, opts.wavPath)
+        if (!existsSync(audio.wavPath)) {
+          throw new Error('sherpa tts produced no wav file')
         }
-
-        await mkdir(dirname(opts.wavPath), { recursive: true })
-        await writeFile(opts.wavPath, encodeWav16(audio.samples, audio.sampleRate))
-
-        const fallback = Math.max(0, Math.round((audio.samples.length / audio.sampleRate) * 1000))
         let durationMs: number
         try {
-          durationMs = await probe(opts.wavPath)
+          durationMs = await probe(audio.wavPath)
         } catch {
-          durationMs = fallback
+          durationMs = audio.durationMs
         }
-        return { wavPath: opts.wavPath, durationMs }
+        return { wavPath: audio.wavPath, durationMs }
       })
     }
   }

@@ -203,6 +203,30 @@ describe('createTtsService', () => {
     await expect(service.synthesize('hi', { language: 'en' })).rejects.toThrow('tts unavailable')
   })
 
+  it('R8：Electron 运行时即使 sherpa 激活也固定选 sapi（N-API 外部缓冲限制），且不标记 degraded', async () => {
+    const modelsDir = await tempDir('aurora-tts-models-')
+    await makeSherpaModelDir(modelsDir)
+    const outDir = await tempDir('aurora-tts-out-')
+    const sherpa = fakeProvider('sherpa')
+    const sapi = fakeProvider('sapi')
+    const service = createTtsService({
+      modelsDir,
+      tmpDir: outDir,
+      ffprobeBin: 'ffprobe.exe',
+      sherpa,
+      sapi,
+      electronRuntime: true
+    })
+
+    for (const language of ['zh', 'en', 'auto'] as const) {
+      expect(service.pickProvider(language).id).toBe('sapi')
+    }
+    const result = await service.synthesize('你好', { language: 'zh' })
+    expect(result.degraded).toBeUndefined()
+    expect(sapi.calls).toHaveLength(1)
+    expect(sherpa.calls).toHaveLength(0)
+  })
+
   it('多行文本按段拆分，词时间跨段单调且首尾对齐总时长', async () => {
     const modelsDir = await tempDir('aurora-tts-models-')
     await makeSherpaModelDir(modelsDir)

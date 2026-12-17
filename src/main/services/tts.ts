@@ -42,6 +42,13 @@ export interface TtsServiceDeps {
   sapi?: TtsProvider
   /** sherpa provider（仅在模型目录就绪时被选中） */
   sherpa?: TtsProvider
+  /**
+   * Ruling R8：Electron 运行时的 N-API 禁止 napi_create_external_arraybuffer，
+   * sherpa-onnx 的 TTS generate() 会因此在 Electron 内必然失败（"External buffers
+   * are not allowed"），故 Electron 桌面内 TTS 固定走 SAPI；sherpa 路径保留给
+   * 非 Electron 运行时（node/vitest）与未来内核替换。默认按 process.versions.electron 判定。
+   */
+  electronRuntime?: boolean
 }
 
 export interface TtsSynthesis {
@@ -111,8 +118,11 @@ export function sha256File(path: string): Promise<string> {
 }
 
 export function createTtsService(deps: TtsServiceDeps): TtsService {
-  /** sherpa 运行时激活：provider 已接线且模型目录就绪（每次调用都判定，用户可后置模型） */
+  const electronRuntime = deps.electronRuntime ?? (process.versions.electron !== undefined)
+
+  /** sherpa 运行时激活：非 Electron 运行时 + provider 已接线 + 模型目录就绪 */
   function sherpaActive(): boolean {
+    if (electronRuntime) return false
     return deps.sherpa !== undefined && findSherpaModelDir(deps.modelsDir) !== null
   }
 
@@ -157,6 +167,7 @@ export function createTtsService(deps: TtsServiceDeps): TtsService {
         deps.sapi !== undefined &&
         message.includes(SHERPA_WORKER_FAILED)
       ) {
+        console.error('[tts] sherpa worker failed; degrading to sapi:', message)
         const fallback = await synthesizeWith(deps.sapi, trimmed, opts.language)
         return { ...fallback, degraded: 'sapi' }
       }
