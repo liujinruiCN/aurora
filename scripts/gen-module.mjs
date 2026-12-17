@@ -19,7 +19,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const ID_RE = /^[a-z][a-z0-9-]{1,20}$/
+const ID_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
+const ID_MAX_LENGTH = 21 // 目录名 / 路由 / IPC 通道的公共长度预算
 const USAGE =
   '用法: node scripts/gen-module.mjs <id> [--title-zh 中文名] [--title-en English] [--dir <repoRoot>]'
 
@@ -89,7 +90,7 @@ export const manifest: ModuleManifest = {
   route: '/${id}',
   icon: 'presentation', // TODO: 换成自己的图标（先登记 modules/manifest.ts 的 IconName 与 modules/icons.ts）
   titleKey: 'nav.${id}'
-  // descriptionKey: 'dashboard.${camelCase(id)}Card', // 需要出现在 Dashboard 卡片区时启用，并补 dashboard 命名空间文案
+  // descriptionKey: 'dashboard.card${pascalCase(id)}', // 需要出现在 Dashboard 卡片区时启用，并补 dashboard 命名空间文案
 }
 `
 }
@@ -132,7 +133,7 @@ beforeAll(() => {
 describe('${id} page', () => {
   it('渲染占位页与标题', () => {
     render(<Page />)
-    // 注意：src 内测试同时被 web/test 两套 tsconfig 检查，jest-dom 断言只在 test/ 目录可用
+    // 约定：测试放 test/（tsconfig 拆分）；src 内测试同样可用 jest-dom（全局 setupFiles 注入），模板只用原生断言
     expect(screen.getByTestId('${id}-page')).not.toBeNull()
     expect(screen.getByRole('heading', { level: 2 }).textContent).not.toBe('')
   })
@@ -240,8 +241,11 @@ function mutateLocale(text, { id, title, label }) {
 function main() {
   const options = parseArgs(process.argv.slice(2))
   const { id } = options
-  if (!ID_RE.test(id)) {
-    fail(`非法模块 id "${id}"：需匹配 ${ID_RE}（小写字母开头，2–21 位小写字母/数字/连字符）`, true)
+  if (!ID_RE.test(id) || id.length < 2 || id.length > ID_MAX_LENGTH) {
+    fail(
+      `非法模块 id "${id}"：需匹配 ${ID_RE} 且总长 2–${ID_MAX_LENGTH}（小写字母开头；仅小写字母/数字/连字符，连字符不得结尾或连续）`,
+      true
+    )
   }
   const titleZh = (options.titleZh ?? id).trim()
   const titleEn = (options.titleEn ?? id).trim()

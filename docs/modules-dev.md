@@ -108,9 +108,7 @@ IPC 注册集中在 `src/main/ipc.ts`：每个域一个 `bindXxx(ipc: IpcHandleL
 
 ```ts
 // src/main/index.ts
-bindWordCard(ipcMain, {
-  service: createWordCardService(join(auroraDir, 'word-card', 'deck.json'))
-})
+bindWordCard(ipcMain, createWordCardService(join(auroraDir, 'word-card', 'deck.json')))
 ```
 
 约定：`<id>` 相关的 bind 函数命名 `bindXxx`、服务 `createXxxService`，一次模块一组；有广播时依赖注入 `broadcast`（实现见 §3.6）。
@@ -208,7 +206,7 @@ broadcast: (channel, payload) => {
 
 ## 7. 测试
 
-全部 vitest（`npm test`），测试文件放 `test/`（组件测试命名 `<域>-page.test.tsx`）。`src/` 内也允许（`src/**/*.test.*`），但注意 src 内测试同时被 web/test 两套 tsconfig 检查，**jest-dom 断言只在 `test/` 目录可用**（`test/setup.ts` 注入）；脚手架生成的 `module.test.tsx` 因此只用原生断言。
+全部 vitest（`npm test`），测试文件按项目约定放 `test/`（组件测试命名 `<域>-page.test.tsx`）。`src/**/*.test.*` 也会被 vitest 收集（include 覆盖 src），且 **jest-dom 断言在 src 内测试同样可用**——matcher 由全局 `setupFiles: ['test/setup.ts']`（`@testing-library/jest-dom/vitest`）注入，与测试文件位置无关；测试统一放 `test/` 的约定是为了 tsconfig 拆分（`tsconfig.web` 排除 `src/**/*.test.*`，`tsconfig.test` 同时检查 `test/` 与 src 内测试）。脚手架生成的 `module.test.tsx` 位于 src 内，模板仍只用原生断言，遵循该约定。
 
 ### 7.1 纯函数 TDD
 
@@ -264,7 +262,7 @@ const dir = app.isPackaged
   : join(app.getAppPath(), 'resources', 'bin')
 ```
 
-- 原生模块与 worker 脚本（`tts-sherpa-worker.mjs`、`sherpa-asr-worker.mjs`）需 `asarUnpack`，否则 worker 无法从 asar 内运行；
+- 原生模块与 worker 脚本（`tts-sherpa-worker.mjs`）需 `asarUnpack`，否则 worker 无法从 asar 内运行；sherpa ASR 目前仍在主进程主线程用 `createRequire` 同步解码，尚未 worker 化（见 README「已知限制」，移入 worker 为后续计划）；
 - 测试钩子（`AURORA_USER_DATA`、`AURORA_DIALOG_SAVE_PATH`、`AURORA_OPEN_FILE`）必须留在 `!app.isPackaged` 守卫内，打包态无效；
 - 新模块若引入新的大资产，同步更新 `scripts/fetch-*` 与 README 的资产说明。
 

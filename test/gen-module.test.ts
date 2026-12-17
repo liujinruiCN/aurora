@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ts from 'typescript'
 import { afterEach, describe, expect, it } from 'vitest'
 
 /**
@@ -96,6 +97,17 @@ function read(root: string, ...segments: string[]): string {
   return readFileSync(join(root, 'src', 'renderer', 'src', ...segments), 'utf8')
 }
 
+/**
+ * 语法 sanity：用 ts.createSourceFile 解析生成文件，返回零 parse diagnostic 的文案列表。
+ * parseDiagnostics 是 SourceFile 的运行时字段（TS 公开 d.ts 未声明），故经宽化类型读取。
+ */
+function parseDiagnostics(fileName: string, source: string, kind: ts.ScriptKind): string[] {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, kind)
+  const diagnostics = (file as unknown as { parseDiagnostics: readonly ts.Diagnostic[] })
+    .parseDiagnostics
+  return diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
+}
+
 afterEach(() => {
   for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -142,6 +154,10 @@ describe('scripts/gen-module.mjs', () => {
     expect(zh).toContain("dashboard: '首页',")
     expect(en).toContain("dashboard: 'Home',")
 
+    // 语法 sanity：插入后的 registry 与 locale stub 必须零 parse diagnostic
+    expect(parseDiagnostics('registry.tsx', registry, ts.ScriptKind.TSX)).toEqual([])
+    expect(parseDiagnostics('zh-CN.ts', zh, ts.ScriptKind.TS)).toEqual([])
+
     // 控制台给出 next steps
     expect(result.stdout).toContain('下一步')
   })
@@ -170,6 +186,25 @@ describe('scripts/gen-module.mjs', () => {
       expect(result.stderr).toContain('用法')
     }
     expect(existsSync(join(root, 'src', 'renderer', 'src', 'modules', 'WordCard'))).toBe(false)
+  })
+
+  it('id 以连字符结尾或含连续连字符时报错且不写任何文件', () => {
+    const root = makeFixture()
+    const before = {
+      registry: read(root, 'modules', 'registry.tsx'),
+      zh: read(root, 'locales', 'zh-CN.ts'),
+      en: read(root, 'locales', 'en-US.ts')
+    }
+    for (const bad of ['trailing-', 'double--hyphen']) {
+      const result = run(root, [bad])
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('非法模块 id')
+      expect(existsSync(join(root, 'src', 'renderer', 'src', 'modules', bad))).toBe(false)
+    }
+    // 目录保持原样：registry 与两个 locale 均未被写入
+    expect(read(root, 'modules', 'registry.tsx')).toBe(before.registry)
+    expect(read(root, 'locales', 'zh-CN.ts')).toBe(before.zh)
+    expect(read(root, 'locales', 'en-US.ts')).toBe(before.en)
   })
 
   it('目标文件缺失时给出明确报错', () => {
