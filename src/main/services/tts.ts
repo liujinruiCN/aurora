@@ -8,11 +8,14 @@ import { distributeWordTimings, splitTtsSegments, ttsUnitCount } from '@shared/t
 import { findSherpaModelDir, SHERPA_WORKER_FAILED } from './providers/tts-sherpa'
 
 /**
- * TTS 合成服务（Plan 3 T6 + Plan 4 T6）：
+ * TTS 合成服务（Plan 3 T6 + Plan 4 T6 + Plan 5 T3）：
  * 文本 → wav + 词级时间轴（提词器可直接复用）。
  *
- * Provider 选择（Ruling Q17）：sherpa 优先（运行时判定 `<modelsDir>/tts-zh|tts-sherpa`
- * 内 onnx + tokens.txt 是否就绪）→ SAPI 保底 → 都不可用抛 `tts unavailable`。
+ * Provider 选择（Ruling Q17 / Plan 5 T3 I1）：sherpa 优先（运行时判定
+ * `<modelsDir>/tts-zh|tts-sherpa` 内 onnx + tokens.txt 是否就绪）→ SAPI 保底 →
+ * 都不可用抛 `tts unavailable`。接通 MeloTTS zh_en 语音包后 sherpa 同时服务
+ * zh / en / auto（模型中英混读），**语言不再参与 provider 选择**；`pickProvider`
+ * 与 `synthesize` 的 language 参数仅为 API 兼容与 wav 缓存命名保留。
  *
  * Worker 降级（Ruling R5）：sherpa provider 抛含 `sherpa-worker-failed` 的错误时，
  * 对**本次请求**降级 SAPI 并在返回值上带 `degraded: 'sapi'`（IPC 透传给 UI 提示）；
@@ -50,7 +53,11 @@ export interface TtsSynthesis {
 }
 
 export interface TtsService {
-  /** 当前语言下的 provider 选择（sherpa 优先 → sapi → throw tts unavailable） */
+  /**
+   * 当前 provider 选择（sherpa 优先 → sapi → throw tts unavailable）。
+   * `language` 仅为 API 兼容保留：MeloTTS zh_en 同目录服务中英两语，
+   * sherpa 激活即对 zh / en / auto 一律返回 sherpa；sapi 仅在 sherpa 未激活时回退。
+   */
   pickProvider(language: string): TtsProvider
   synthesize(text: string, opts: { language: string }): Promise<TtsSynthesis>
 }
@@ -110,6 +117,7 @@ export function createTtsService(deps: TtsServiceDeps): TtsService {
   }
 
   function pickProvider(_language: string): TtsProvider {
+    // Plan 5 T3：MeloTTS zh_en 中英混读 → 语言不参与选择（参数仅保留 API 兼容）。
     if (sherpaActive()) return deps.sherpa as TtsProvider
     if (deps.sapi) return deps.sapi
     throw new Error('tts unavailable')

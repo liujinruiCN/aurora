@@ -45,17 +45,13 @@ const CATALOG_SOURCES: Record<ModelId, { urls: string[]; sha256: string }> = {
     ],
     sha256: BOOTSTRAP_SHA256
   },
-  'vits-zh': {
+  // Plan 5 T3（I1）：MeloTTS zh+en 语音包（多文件 tar.bz2 归档，sha 学习值为归档 hash）。
+  // 解包到 <modelsDir>/tts-zh/（archiveDir 按条目配置；sensevoice → sensevoice/、
+  // tts-melo → tts-zh/），激活判定同目录探测（*.onnx + tokens.txt），一次下载服务中英两语。
+  'tts-melo': {
     urls: [
-      'https://hf-mirror.com/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/vits-zh-hf-fanchen-C.onnx',
-      'https://huggingface.co/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/vits-zh-hf-fanchen-C.onnx'
-    ],
-    sha256: BOOTSTRAP_SHA256
-  },
-  'vits-en': {
-    urls: [
-      'https://hf-mirror.com/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx',
-      'https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx'
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2'
     ],
     sha256: BOOTSTRAP_SHA256
   },

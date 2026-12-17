@@ -332,12 +332,12 @@ describe('bindModels 下载/导入/删除（Plan 4 T7）', () => {
       broadcast: (channel, payload) => events.push({ channel, payload })
     })
 
-    await ipc.invoke(IPC.modelsDownload, { id: 'vits-en' })
+    await ipc.invoke(IPC.modelsDownload, { id: 'tts-melo' })
     models.rejectDownload(new Error('network down'))
     await flush()
     expect(events.at(-1)).toEqual({
       channel: IPC.modelsProgress,
-      payload: { id: 'vits-en', received: 5, total: 10, done: true, error: 'network down' }
+      payload: { id: 'tts-melo', received: 5, total: 10, done: true, error: 'network down' }
     })
   })
 
@@ -354,13 +354,13 @@ describe('bindModels 下载/导入/删除（Plan 4 T7）', () => {
     )
     expect(dialog.showOpenDialog).not.toHaveBeenCalled()
 
-    await expect(ipc.invoke(IPC.modelsImport, { id: 'vits-zh' })).resolves.toBe(
+    await expect(ipc.invoke(IPC.modelsImport, { id: 'tts-melo' })).resolves.toBe(
       'D:/dl/model.onnx'
     )
-    expect(models.importLocal).toHaveBeenCalledWith('vits-zh', 'D:/dl/model.onnx')
+    expect(models.importLocal).toHaveBeenCalledWith('tts-melo', 'D:/dl/model.onnx')
 
     dialog.showOpenDialog.mockImplementationOnce(async () => ({ canceled: true, filePaths: [] }))
-    await expect(ipc.invoke(IPC.modelsImport, { id: 'vits-zh' })).resolves.toBeNull()
+    await expect(ipc.invoke(IPC.modelsImport, { id: 'tts-melo' })).resolves.toBeNull()
     expect(models.importLocal).toHaveBeenCalledTimes(1)
   })
 
@@ -432,8 +432,8 @@ describe('bindModels 下载/导入/删除（Plan 4 T7）', () => {
     bindModels(ipc, models)
 
     await expect(ipc.invoke(IPC.modelsRemove, { id: 'nope' })).rejects.toThrow('invalid model id')
-    await expect(ipc.invoke(IPC.modelsRemove, { id: 'vits-zh' })).resolves.toBeUndefined()
-    expect(models.remove).toHaveBeenCalledWith('vits-zh')
+    await expect(ipc.invoke(IPC.modelsRemove, { id: 'tts-melo' })).resolves.toBeUndefined()
+    expect(models.remove).toHaveBeenCalledWith('tts-melo')
   })
 })
 

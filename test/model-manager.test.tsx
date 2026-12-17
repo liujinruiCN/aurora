@@ -18,12 +18,11 @@ function status(over: Partial<ModelStatus> & { id: ModelStatus['id'] }): ModelSt
   }
 }
 
-/** 列表基线：whisper 已安装，两个 TTS 缺失 */
+/** 列表基线：whisper 已安装，MeloTTS 语音包缺失 */
 function defaultStatuses(): ModelStatus[] {
   return [
     status({ id: 'whisper-base', present: true, sizeBytes: 147951465, mtimeMs: 1 }),
-    status({ id: 'vits-zh' }),
-    status({ id: 'vits-en' })
+    status({ id: 'tts-melo', fileName: 'model.onnx', path: 'D:/models/tts-zh' })
   ]
 }
 
@@ -66,8 +65,7 @@ function stubAurora(options: StubOptions = {}) {
 
 async function waitRows(): Promise<void> {
   await screen.findByTestId('model-row-whisper-base')
-  expect(screen.getByTestId('model-row-vits-zh')).toBeInTheDocument()
-  expect(screen.getByTestId('model-row-vits-en')).toBeInTheDocument()
+  expect(screen.getByTestId('model-row-tts-melo')).toBeInTheDocument()
 }
 
 beforeAll(() => {
@@ -93,13 +91,13 @@ describe('ModelManager', () => {
     expect(whisper).toHaveTextContent('语音识别')
     expect(whisper).toHaveTextContent(/141/)
 
-    const zh = screen.getByTestId('model-row-vits-zh')
-    expect(within(zh).getByTestId('model-status-vits-zh')).toHaveTextContent('未安装')
-    expect(within(zh).getByTestId('model-download-vits-zh')).toBeInTheDocument()
-    expect(within(zh).getByTestId('model-import-vits-zh')).toBeInTheDocument()
-    expect(within(zh).queryByTestId('model-remove-vits-zh')).toBeNull()
-    // 缺失时展示期望大小
-    expect(zh).toHaveTextContent(/116/)
+    const melo = screen.getByTestId('model-row-tts-melo')
+    expect(within(melo).getByTestId('model-status-tts-melo')).toHaveTextContent('未安装')
+    expect(within(melo).getByTestId('model-download-tts-melo')).toBeInTheDocument()
+    expect(within(melo).getByTestId('model-import-tts-melo')).toBeInTheDocument()
+    expect(within(melo).queryByTestId('model-remove-tts-melo')).toBeNull()
+    // 缺失时展示期望大小（归档 167006755 字节 ≈ 159 MB）
+    expect(melo).toHaveTextContent(/159/)
 
     // 说明脚注：tessdata 与 TTS 目录不在此列表管理
     const notes = screen.getByTestId('model-notes')
@@ -112,27 +110,27 @@ describe('ModelManager', () => {
     render(<ModelManager />)
     await waitRows()
 
-    fireEvent.click(screen.getByTestId('model-download-vits-zh'))
-    expect(stub.aurora.models.download).toHaveBeenCalledWith('vits-zh')
+    fireEvent.click(screen.getByTestId('model-download-tts-melo'))
+    expect(stub.aurora.models.download).toHaveBeenCalledWith('tts-melo')
     // 下载中：按钮禁用，进度条从 0% 开始
-    expect(screen.getByTestId('model-download-vits-zh')).toBeDisabled()
-    expect(screen.getByTestId('model-progress-vits-zh')).toBeInTheDocument()
+    expect(screen.getByTestId('model-download-tts-melo')).toBeDisabled()
+    expect(screen.getByTestId('model-progress-tts-melo')).toBeInTheDocument()
 
-    stub.emitProgress({ id: 'vits-zh', received: 60633326, total: 121266652 })
-    const bar = screen.getByTestId('model-progress-bar-vits-zh')
+    stub.emitProgress({ id: 'tts-melo', received: 83503377, total: 167006755 })
+    const bar = screen.getByTestId('model-progress-bar-tts-melo')
     expect(bar).toHaveAttribute('data-progress', '50')
     expect(bar).toHaveStyle({ width: '50%' })
 
     stub.emitProgress({
-      id: 'vits-zh',
-      received: 121266652,
-      total: 121266652,
+      id: 'tts-melo',
+      received: 167006755,
+      total: 167006755,
       done: true
     })
-    await waitFor(() => expect(screen.queryByTestId('model-progress-vits-zh')).toBeNull())
+    await waitFor(() => expect(screen.queryByTestId('model-progress-tts-melo')).toBeNull())
     await waitFor(() => expect(stub.aurora.models.list).toHaveBeenCalledTimes(2))
     expect(useToastStore.getState().message).toContain('下载完成')
-    expect(useToastStore.getState().message).toContain('VITS 中文语音')
+    expect(useToastStore.getState().message).toContain('MeloTTS 中英语音包')
   })
 
   it('下载失败事件清除进度并提示错误', async () => {
@@ -140,9 +138,9 @@ describe('ModelManager', () => {
     render(<ModelManager />)
     await waitRows()
 
-    fireEvent.click(screen.getByTestId('model-download-vits-en'))
-    stub.emitProgress({ id: 'vits-en', received: 0, total: null, done: true, error: 'boom' })
-    await waitFor(() => expect(screen.queryByTestId('model-progress-vits-en')).toBeNull())
+    fireEvent.click(screen.getByTestId('model-download-tts-melo'))
+    stub.emitProgress({ id: 'tts-melo', received: 0, total: null, done: true, error: 'boom' })
+    await waitFor(() => expect(screen.queryByTestId('model-progress-tts-melo')).toBeNull())
     expect(useToastStore.getState().message).toContain('下载失败')
     expect(useToastStore.getState().message).toContain('boom')
   })
@@ -152,8 +150,8 @@ describe('ModelManager', () => {
     const { unmount } = render(<ModelManager />)
     await waitRows()
 
-    fireEvent.click(screen.getByTestId('model-import-vits-zh'))
-    await waitFor(() => expect(canceled.aurora.models.import).toHaveBeenCalledWith('vits-zh'))
+    fireEvent.click(screen.getByTestId('model-import-tts-melo'))
+    await waitFor(() => expect(canceled.aurora.models.import).toHaveBeenCalledWith('tts-melo'))
     expect(useToastStore.getState().message).toBeNull()
     expect(canceled.aurora.models.list).toHaveBeenCalledTimes(1)
     unmount()
@@ -161,10 +159,10 @@ describe('ModelManager', () => {
     const ok = stubAurora()
     render(<ModelManager />)
     await waitRows()
-    fireEvent.click(screen.getByTestId('model-import-vits-en'))
+    fireEvent.click(screen.getByTestId('model-import-tts-melo'))
     await waitFor(() => expect(ok.aurora.models.list).toHaveBeenCalledTimes(2))
     expect(useToastStore.getState().message).toContain('导入完成')
-    expect(useToastStore.getState().message).toContain('VITS 英文语音')
+    expect(useToastStore.getState().message).toContain('MeloTTS 中英语音包')
   })
 
   it('删除需行内二次确认：取消不删除，确认后调用 remove 并刷新', async () => {

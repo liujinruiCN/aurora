@@ -4,7 +4,7 @@
  */
 
 /** 可管理模型 id（MODEL_CATALOG 键） */
-export type ModelId = 'whisper-base' | 'vits-zh' | 'vits-en' | 'sensevoice' | 'paraformer-zh'
+export type ModelId = 'whisper-base' | 'tts-melo' | 'sensevoice' | 'paraformer-zh'
 
 /** 模型用途分类 */
 export type ModelKind = 'whisper' | 'tts' | 'asr'
@@ -34,8 +34,8 @@ export interface ModelCatalogMeta {
   /** catalog 预期体积（字节）；归档模型为归档压缩包大小 */
   bytes: number
   /**
-   * 目录型资产（多文件归档，如 ASR 模型）：解包落盘目录名（modelsDir 下）。
-   * 缺省 = 单文件平铺在 modelsDir。
+   * 目录型资产（多文件归档，如 ASR 模型 / TTS 语音包）：解包落盘目录名（modelsDir 下）。
+   * 缺省 = 单文件平铺在 modelsDir。归档目标目录按条目配置（如 tts-melo → tts-zh）。
    */
   dirName?: string
   /** R4 可选模型：体积大、按需下载（UI 标注「可选」，不默认推荐） */
@@ -44,8 +44,15 @@ export interface ModelCatalogMeta {
 
 export const MODEL_CATALOG_META: readonly ModelCatalogMeta[] = [
   { id: 'whisper-base', kind: 'whisper', fileName: 'ggml-base.bin', bytes: 147951465 },
-  { id: 'vits-zh', kind: 'tts', fileName: 'vits-zh-hf-fanchen-C.onnx', bytes: 121266652 },
-  { id: 'vits-en', kind: 'tts', fileName: 'en_US-lessac-medium.onnx', bytes: 63201425 },
+  // Plan 5 T3（I1）：MeloTTS 中英双语语音包（tar.bz2 归档，解包到 tts-zh/；
+  // 激活判定 = 目录含 *.onnx + tokens.txt，与 sherpa TTS provider 口径一致）
+  {
+    id: 'tts-melo',
+    kind: 'tts',
+    fileName: 'model.onnx',
+    bytes: 167006755,
+    dirName: 'tts-zh'
+  },
   {
     id: 'sensevoice',
     kind: 'asr',

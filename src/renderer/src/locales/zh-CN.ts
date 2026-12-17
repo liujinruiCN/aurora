@@ -266,8 +266,7 @@ const zhCN = {
       kindTts: '语音合成',
       kindAsr: '质量识别',
       modelWhisperBase: 'Whisper base',
-      modelVitsZh: 'VITS 中文语音',
-      modelVitsEn: 'VITS 英文语音',
+      modelTtsMelo: 'MeloTTS 中英语音包',
       modelSensevoice: 'SenseVoice 多语言识别',
       modelParaformerZh: 'Paraformer 中文识别',
       download: '下载',
@@ -286,7 +285,7 @@ const zhCN = {
       noteTessdata:
         'OCR 语言包位于模型目录的 tessdata/ 子目录（Tesseract 官方数据），不在此列表管理。',
       noteTts:
-        'TTS 语音目录（tts-zh / tts-sherpa）由 sherpa 引擎按目录探测加载；上方 VITS ONNX 为可选的单文件下载。',
+        'TTS 语音包（MeloTTS 中英）下载后解压到 tts-zh/ 目录，由 sherpa 引擎按目录探测加载；tts-sherpa/ 为手动备用目录。',
       logs: '日志'
     }
   }

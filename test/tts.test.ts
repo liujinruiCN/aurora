@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -148,7 +148,7 @@ describe('splitTtsSegments', () => {
 // -------------------------------------------------------------- tts service
 
 describe('createTtsService', () => {
-  it('sherpa 模型目录存在时优先选 sherpa', async () => {
+  it('pickProvider 语言矩阵：sherpa 激活时 zh/en/auto 均选 sherpa（Melo 中英混读，语言不参与选择）', async () => {
     const modelsDir = await tempDir('aurora-tts-models-')
     await makeSherpaModelDir(modelsDir)
     const outDir = await tempDir('aurora-tts-out-')
@@ -162,8 +162,11 @@ describe('createTtsService', () => {
       sapi
     })
 
-    expect(service.pickProvider('en').id).toBe('sherpa')
-    const result = await service.synthesize('Hello', { language: 'en' })
+    for (const language of ['zh', 'en', 'auto'] as const) {
+      expect(service.pickProvider(language).id).toBe('sherpa')
+    }
+    // 全流程中英混排也走 sherpa（language 参数保留仅为 API 兼容）
+    const result = await service.synthesize('Hello 世界', { language: 'auto' })
     expect(sherpa.calls).toHaveLength(1)
     expect(sapi.calls).toHaveLength(0)
     expect(result.wavPath.startsWith(outDir)).toBe(true)
@@ -171,7 +174,7 @@ describe('createTtsService', () => {
     expect(result.durationMs).toBe(4000)
   })
 
-  it('sherpa 未激活时回退 sapi', async () => {
+  it('sherpa 未激活时 zh/en/auto 全部回退 sapi', async () => {
     const modelsDir = await tempDir('aurora-tts-models-empty-')
     const outDir = await tempDir('aurora-tts-out-')
     const sherpa = fakeProvider('sherpa')
@@ -184,7 +187,9 @@ describe('createTtsService', () => {
       sapi
     })
 
-    expect(service.pickProvider('zh').id).toBe('sapi')
+    for (const language of ['zh', 'en', 'auto'] as const) {
+      expect(service.pickProvider(language).id).toBe('sapi')
+    }
     await service.synthesize('你好', { language: 'zh' })
     expect(sapi.calls).toHaveLength(1)
     expect(sherpa.calls).toHaveLength(0)
@@ -345,6 +350,49 @@ describe('encodeWav16', () => {
     expect(buf.readInt16LE(46)).toBe(32767)
     expect(buf.readInt16LE(48)).toBe(-32768)
   })
+})
+
+// --------------------------------------------------- MeloTTS 真实合成（本机语音包）
+
+/**
+ * Plan 5 T3（I1 验收）：本机 resources/models/tts-zh 已有 MeloTTS zh_en 目录包时，
+ * 真实 worker 分别合成中文与英文各一条，断言非空 wav 且时长 > 0。
+ * 目录缺失（CI-lite）时整组跳过；时长探测在 ffprobe 缺失时回退采样数换算（仍 > 0）。
+ */
+const meloModelsDir = join(process.cwd(), 'resources', 'models')
+const meloDir = join(meloModelsDir, 'tts-zh')
+const hasMelo =
+  existsSync(join(meloDir, 'tokens.txt')) &&
+  existsSync(join(meloDir, 'model.onnx'))
+
+describe.skipIf(!hasMelo)('sherpa 真实合成（MeloTTS zh_en）', () => {
+  it(
+    '中文「你好世界」与英文「Hello world」各产出一条非空 wav',
+    async () => {
+      const provider = createSherpaProvider({
+        modelsDir: meloModelsDir,
+        ffprobeBin: join(process.cwd(), 'resources', 'bin', 'ffprobe.exe')
+      })
+      const outDir = await tempDir('aurora-tts-melo-real-')
+      const cases = [
+        { text: '你好世界', language: 'zh' },
+        { text: 'Hello world', language: 'en' }
+      ] as const
+      for (const { text, language } of cases) {
+        const wavPath = join(outDir, `melo-${language}.wav`)
+        const result = await provider.synthesize(text, { language, wavPath })
+        expect(result.wavPath).toBe(wavPath)
+        expect(result.durationMs).toBeGreaterThan(0)
+        const buf = await readFile(wavPath)
+        expect(buf.toString('ascii', 0, 4)).toBe('RIFF')
+        // 44 字节头之外必须有采样数据
+        expect(buf.length).toBeGreaterThan(44)
+        expect(buf.readUInt32LE(40)).toBeGreaterThan(0)
+        expect(buf.readUInt32LE(24)).toBeGreaterThan(8000)
+      }
+    },
+    120000
+  )
 })
 
 // ------------------------------------------------------------- SAPI（真实）

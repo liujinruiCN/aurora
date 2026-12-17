@@ -78,11 +78,10 @@ function sha256Hex(buf: Buffer): string {
 }
 
 describe('MODEL_CATALOG', () => {
-  it('包含五个模型且字段齐全、sha256 为 64 hex 或 bootstrap 哨兵', () => {
+  it('包含四个模型且字段齐全、sha256 为 64 hex 或 bootstrap 哨兵', () => {
     expect(MODEL_CATALOG.map((m) => m.id)).toEqual([
       'whisper-base',
-      'vits-zh',
-      'vits-en',
+      'tts-melo',
       'sensevoice',
       'paraformer-zh'
     ])
@@ -96,29 +95,73 @@ describe('MODEL_CATALOG', () => {
       expect(m.bytes).toBeGreaterThan(0)
     }
     expect(MODEL_CATALOG[0]?.fileName).toBe('ggml-base.bin')
+    // Plan 5 T3：MeloTTS 中英语音包为目录型归档（解包到 tts-zh/，激活判定同目录探测）
+    const melo = MODEL_CATALOG.find((m) => m.id === 'tts-melo')
+    expect(melo).toMatchObject({
+      kind: 'tts',
+      fileName: 'model.onnx',
+      dirName: 'tts-zh',
+      bytes: 167006755
+    })
+    expect(melo?.urls).toEqual([
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2'
+    ])
+    // vits 单文件条目已移除（Plan 5 T3）
+    expect(MODEL_CATALOG.map((m) => m.id as string)).not.toContain('vits-zh')
+    expect(MODEL_CATALOG.map((m) => m.id as string)).not.toContain('vits-en')
     // T8：ASR 为多文件归档（目录型资产）；paraformer-zh 标记 R4 可选
     const asr = MODEL_CATALOG.filter((m) => m.kind === 'asr')
     expect(asr.map((m) => m.dirName)).toEqual(['sensevoice', 'paraformer-zh'])
     expect(MODEL_CATALOG.find((m) => m.id === 'paraformer-zh')?.optional).toBe(true)
     expect(MODEL_CATALOG.find((m) => m.id === 'sensevoice')?.optional).toBeUndefined()
   })
+
+  it('与 scripts/fetch-models.mjs 锁步：脚本 catalog = 应用 catalog + OCR 语言包', async () => {
+    const script = await readFile(join(process.cwd(), 'scripts', 'fetch-models.mjs'), 'utf8')
+    // CATALOG 条目均为 4 空格缩进 + `id: '...'`（其余 id 字段缩进不同）
+    const ids = [...script.matchAll(/^ {4}id: '([^']+)',$/gm)].map((match) => match[1])
+    expect(ids.sort()).toEqual(
+      [...MODEL_CATALOG.map((m) => m.id), 'ocr-lang-eng', 'ocr-lang-chi_sim'].sort()
+    )
+    expect(ids).not.toContain('vits-zh')
+    expect(ids).not.toContain('vits-en')
+  })
 })
 
 describe('createModelManager.list', () => {
-  it('空目录返回 5 项 present:false 且 size/mtime 为空', async () => {
+  it('空目录返回 4 项 present:false 且 size/mtime 为空', async () => {
     const dir = await freshDir()
     const mm = createModelManager(dir)
     const list = await mm.list()
-    expect(list).toHaveLength(5)
+    expect(list).toHaveLength(4)
     for (const s of list) {
       expect(s.present).toBe(false)
       expect(s.sizeBytes).toBeNull()
       expect(s.mtimeMs).toBeNull()
-      // 归档模型 path 是目录（dirName），单文件模型 path 是文件
+      // 归档模型 path 是目录（dirName；tts-melo 的目录为 tts-zh），单文件模型 path 是文件
       const expectedPath =
-        s.id === 'sensevoice' || s.id === 'paraformer-zh' ? join(dir, s.id) : join(dir, s.fileName)
+        s.id === 'tts-melo'
+          ? join(dir, 'tts-zh')
+          : s.id === 'sensevoice' || s.id === 'paraformer-zh'
+            ? join(dir, s.id)
+            : join(dir, s.fileName)
       expect(s.path).toBe(expectedPath)
     }
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('tts-melo 映射 tts-zh 目录：*.onnx + tokens.txt 齐备才 present', async () => {
+    const dir = await freshDir()
+    const ttsDir = join(dir, 'tts-zh')
+    mkdirSync(ttsDir, { recursive: true })
+    writeFileSync(join(ttsDir, 'model.onnx'), 'onnx-bytes')
+    const before = (await createModelManager(dir).list()).find((s) => s.id === 'tts-melo')
+    expect(before).toMatchObject({ present: false, path: ttsDir })
+
+    writeFileSync(join(ttsDir, 'tokens.txt'), 'tok')
+    const after = (await createModelManager(dir).list()).find((s) => s.id === 'tts-melo')
+    expect(after).toMatchObject({ present: true, path: ttsDir, sizeBytes: 10 + 3 })
     await rm(dir, { recursive: true, force: true })
   })
 
@@ -389,6 +432,37 @@ describe('createModelManager.download', () => {
       await rm(fixture.parent, { recursive: true, force: true })
     }
   )
+  it.skipIf(!hasTar)(
+    'tts-melo 归档解包映射到 tts-zh/（archiveDir 目标按条目配置，非 id 同名）',
+    async () => {
+      const fixture = await buildTarFixture()
+      payload = fixture.archive
+      const dir = await freshDir()
+      const entry = testEntry({
+        id: 'tts-melo',
+        kind: 'tts',
+        fileName: 'model.onnx',
+        dirName: 'tts-zh',
+        bytes: payload.length
+      })
+      await createModelManager(dir, { catalog: [entry] }).download('tts-melo')
+
+      const target = join(dir, 'tts-zh')
+      expect((await readFile(join(target, 'model.onnx'))).toString()).toBe('onnx-model-bytes')
+      expect(existsSync(join(target, 'tokens.txt'))).toBe(true)
+      expect(existsSync(join(dir, 'tts-melo'))).toBe(false)
+      expect(existsSync(join(dir, 'tts-melo.tar.bz2'))).toBe(false)
+
+      const status = (await createModelManager(dir, { catalog: [entry] }).list()).find(
+        (s) => s.id === 'tts-melo'
+      )
+      expect(status).toMatchObject({ present: true, path: target, kind: 'tts' })
+
+      await rm(dir, { recursive: true, force: true })
+      await rm(fixture.parent, { recursive: true, force: true })
+    }
+  )
+
   it.skipIf(!hasTar)(
     '归档下载：解包失败不学习 hash 且保留归档供重试，修正内容后重下成功',
     async () => {

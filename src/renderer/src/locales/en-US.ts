@@ -269,8 +269,7 @@ const enUS = {
       kindTts: 'Speech synthesis',
       kindAsr: 'Quality ASR',
       modelWhisperBase: 'Whisper base',
-      modelVitsZh: 'VITS Chinese voice',
-      modelVitsEn: 'VITS English voice',
+      modelTtsMelo: 'MeloTTS zh+en voice pack',
       modelSensevoice: 'SenseVoice multilingual ASR',
       modelParaformerZh: 'Paraformer Chinese ASR',
       download: 'Download',
@@ -289,7 +288,7 @@ const enUS = {
       noteTessdata:
         'OCR language data lives in the tessdata/ subfolder of the models directory (official Tesseract data) and is not managed from this list.',
       noteTts:
-        'TTS voice folders (tts-zh / tts-sherpa) are discovered by the sherpa engine per folder; the VITS ONNX entries above are optional single-file downloads.',
+        'The MeloTTS zh+en voice pack extracts into the tts-zh/ folder and is discovered by the sherpa engine per folder; tts-sherpa/ is a manual fallback folder.',
       logs: 'Logs'
     }
   }

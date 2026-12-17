@@ -23,9 +23,11 @@ import { fileURLToPath } from 'node:url'
 // sha256 统一用 'bootstrap' 哨兵：首次成功下载/导入后学习实际 hash 并写入 .hashes.json，
 // 运行侧 createModelManager 以该学习值为后续校验依据。
 //
-// 多文件归档（archive）条目（Plan 4 T8 ASR）：下载 tar.bz2 → GNU tar `-xjf --strip-components=1`
-// 解包到 <modelsDir>/<subdir>/；激活判定 = 目录内存在 *.onnx 且存在 tokens.txt。
-// 归档解包后保留的 sha 学习值为归档本身的 hash（后续重下校验用）。
+// 多文件归档（archive）条目（Plan 4 T8 ASR / Plan 5 T3 TTS）：下载 tar.bz2 →
+// GNU tar `-xjf --strip-components=1` 解包到 <modelsDir>/<subdir>/；激活判定 =
+// 目录内存在 *.onnx 且存在 tokens.txt。归档解包后保留的 sha 学习值为归档本身的 hash
+// （后续重下校验用）。归档目标目录按条目 subdir 配置（sensevoice → sensevoice/、
+// tts-melo → tts-zh/）。
 
 const BOOTSTRAP_SHA256 = 'bootstrap'
 const HASH_CACHE_FILE = '.hashes.json'
@@ -42,27 +44,20 @@ const CATALOG = {
     sha256: BOOTSTRAP_SHA256,
     bytes: 147951465
   },
-  'vits-zh': {
-    id: 'vits-zh',
+  // MeloTTS 中英双语语音包（Plan 5 T3）：归档约 159MB，解包到 resources/models/tts-zh/，
+  // 目录内 model.onnx + tokens.txt 齐备即激活（sherpa TTS 一次加载服务 zh/en/auto）。
+  'tts-melo': {
+    id: 'tts-melo',
     kind: 'tts',
-    fileName: 'vits-zh-hf-fanchen-C.onnx',
+    subdir: 'tts-zh',
+    archive: true,
+    fileName: 'model.onnx',
     urls: [
-      'https://hf-mirror.com/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/vits-zh-hf-fanchen-C.onnx',
-      'https://huggingface.co/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/vits-zh-hf-fanchen-C.onnx'
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2'
     ],
     sha256: BOOTSTRAP_SHA256,
-    bytes: 121266652
-  },
-  'vits-en': {
-    id: 'vits-en',
-    kind: 'tts',
-    fileName: 'en_US-lessac-medium.onnx',
-    urls: [
-      'https://hf-mirror.com/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx',
-      'https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx'
-    ],
-    sha256: BOOTSTRAP_SHA256,
-    bytes: 63201425
+    bytes: 167006755
   },
   // tessdata_fast（LSTM，体积小、精度略低于 best）→ resources/models/tessdata/
   'ocr-lang-eng': {
@@ -150,8 +145,8 @@ function saveCache(cache) {
   writeFileSync(join(modelsDir, HASH_CACHE_FILE), `${JSON.stringify(cache, null, 2)}\n`, 'utf8')
 }
 
-/** ASR 目录激活判定：目录存在且含 *.onnx + tokens.txt（与 provider 口径一致） */
-function isAsrDirReady(dir) {
+/** 目录激活判定（ASR / TTS 语音包通用）：目录存在且含 *.onnx + tokens.txt（与 provider 口径一致） */
+function isModelDirReady(dir) {
   if (!existsSync(join(dir, 'tokens.txt'))) return false
   try {
     return readdirSync(dir).some((file) => file.toLowerCase().endsWith('.onnx'))
@@ -163,7 +158,7 @@ function isAsrDirReady(dir) {
 /** 多文件归档下载：tar.bz2 → -xjf --strip-components=1 解包 → 目录原子替换 */
 async function fetchArchive(entry, cache) {
   const targetDir = join(modelsDir, entry.subdir)
-  if (isAsrDirReady(targetDir)) {
+  if (isModelDirReady(targetDir)) {
     console.log(`${entry.id}: already present at ${targetDir}`)
     return
   }
@@ -222,7 +217,7 @@ async function fetchArchive(entry, cache) {
     console.error(`tar extraction failed for ${entry.id}:`, err?.message ?? 'unknown')
     process.exit(1)
   }
-  if (!isAsrDirReady(stagingDir)) {
+  if (!isModelDirReady(stagingDir)) {
     console.error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
     process.exit(1)
   }

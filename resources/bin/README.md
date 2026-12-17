@@ -21,11 +21,12 @@
 - `ggml-base.bin`（whisper base，~148MB）：`node scripts/fetch-models.mjs whisper-base`
 - 首次下载后实际 sha256 学习并记录在 `resources/models/.hashes.json`，
   `src/main/services/models.ts` 的 ModelManager 以该值为校验依据。
-- TTS（sherpa-onnx VITS，可选）：解压到 `tts-zh/`（首选，如 `vits-melo-tts-zh_en` 的内容）
-  或 `tts-sherpa/`（备用）。目录内需包含 `model.onnx`（或任意 `*.onnx`）与 `tokens.txt`
-  （可选 `lexicon.txt`）。模型目录就绪时 TTS 运行时自动选 sherpa，否则回退 Windows
-  SAPI（System.Speech，无需模型）；详见 `src/main/services/tts.ts` 与
-  `src/main/services/providers/tts-sherpa.ts` 的注释。
+- TTS 语音包（MeloTTS 中英，`tts-melo` 归档约 159MB）：`node scripts/fetch-models.mjs tts-melo`
+  或设置页下载，解包到 `tts-zh/`（首选；归档内为 `vits-melo-tts-zh_en` 内容）；
+  `tts-sherpa/` 为手动备用目录。目录内需包含 `model.onnx`（或任意 `*.onnx`）与
+  `tokens.txt`（可选 `lexicon.txt`、`dict/` 等）。模型目录就绪时 TTS 运行时
+  自动选 sherpa（同时服务 zh / en），否则回退 Windows SAPI（System.Speech，无需模型）；
+  详见 `src/main/services/tts.ts` 与 `src/main/services/providers/tts-sherpa.ts` 的注释。
 - ASR 质量引擎（sherpa-onnx，Plan 4 T8）：
   - SenseVoice：`node scripts/fetch-models.mjs sensevoice`（ghproxy 优先，归档 ~1GB，
     含 fp32 + int8；GNU tar 解包剥离顶层目录到 `sensevoice/`）。

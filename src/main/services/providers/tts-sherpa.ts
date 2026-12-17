@@ -7,7 +7,8 @@ import type { TtsProvider, TtsResult, TtsSynthesizeOptions } from '@shared/provi
 import { probeDurationMs } from './ffprobe'
 
 /**
- * sherpa-onnx VITS TTS provider —— 首选路径（Plan 4 T6：worker 线程化）。
+ * sherpa-onnx VITS TTS provider —— 首选路径（Plan 4 T6：worker 线程化；
+ * Plan 5 T3：接通 MeloTTS zh_en 目录语音包）。
  *
  * 原生模块 sherpa-onnx-node 的加载与推理全部在 `tts-sherpa-worker.mjs`（worker_threads）
  * 内完成，主进程只负责：懒启动 worker 一次、请求排队/超时、WAV 编码落盘、时长探测。
@@ -15,14 +16,17 @@ import { probeDurationMs } from './ffprobe'
  *   主线程 → worker：{ type: 'init', modelDir } | { type: 'synth', id, text, speed }
  *   worker → 主线程：{ type: 'ready' } | { type: 'result', id, samples, sampleRate } | { type: 'error', id?, message }
  *
+ * 语言（Plan 5 T3）：MeloTTS zh_en 为双语模型，`opts.language` 被接受但**忽略**
+ * （同一模型读取中英混排文本）；sid/speed 沿用默认（sid=0、speed=1）。
+ *
  * 故障语义（Ruling R5）：
  * - worker exit / init 失败 / 合成超时（默认 120s）→ 拒绝全部在途请求并 mark dead，
  *   provider 抛 `sherpa-worker-failed: ...`；下一次 synth 尝试一次重启，重启再失败即抛错。
  * - TTS 服务捕获含 `sherpa-worker-failed` 的错误 → 本次请求降级 SAPI 并带 degraded 标记。
  *
  * 沙箱模型目录约定（运行时激活，任一存在即激活，优先级按数组顺序）：
- *   `<modelsDir>/tts-zh/`     ← 首选（如 vits-melo-tts-zh_en 解压内容）
- *   `<modelsDir>/tts-sherpa/` ← 备用
+ *   `<modelsDir>/tts-zh/`     ← 首选（MeloTTS 语音包 tts-melo 解包内容）
+ *   `<modelsDir>/tts-sherpa/` ← 备用（手动放置）
  * 激活判定 = 目录内存在 `*.onnx`（优先 model.onnx）且存在 `tokens.txt`（lexicon.txt 可选）。
  *
  * worker 脚本路径（记录实际方案，Plan 4 T6）：
@@ -329,6 +333,7 @@ export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
   return {
     id: 'sherpa',
     async synthesize(text: string, opts: TtsSynthesizeOptions): Promise<TtsResult> {
+      // opts.language 有意忽略：MeloTTS zh_en 双语模型同时读中英文本（Plan 5 T3）。
       return runSerial(async () => {
         const modelDir = findSherpaModelDir(deps.modelsDir)
         if (modelDir === null) throw new Error('sherpa tts model not found')

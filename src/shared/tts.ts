@@ -9,8 +9,9 @@ import type { TranscriptDoc, TranscriptWord } from './transcript'
  *   时长按字符数占比分摊（浮点秒，相邻 start == 前词 end，末词 end 精确落在 durationMs/1000）。
  * - 段落切分 `splitTtsSegments`：一行一段；超长行按句末标点，再按上限硬切。
  * - sherpa 模型目录约定（运行时激活判定，仅当目录内 onnx + tokens.txt 同时存在）：
- *   `<modelsDir>/tts-zh/`（首选，用户可放入 vits-melo-tts-zh_en 解压内容）或
- *   `<modelsDir>/tts-sherpa/`（备用）；目录名同时记录在 resources/bin/README.md。
+ *   `<modelsDir>/tts-zh/`（首选，MeloTTS 中英语音包 tts-melo 解包内容，同目录服务
+ *   zh/en/auto）或 `<modelsDir>/tts-sherpa/`（手动备用）；目录名同时记录在
+ *   resources/bin/README.md。
  */
 
 /** 合成请求支持的语言（IPC 运行时校验信封） */

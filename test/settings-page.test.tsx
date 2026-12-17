@@ -36,8 +36,7 @@ function stubAurora() {
     models: {
       list: vi.fn(async () => [
         modelStatus({ id: 'whisper-base', present: true, sizeBytes: 147951465, mtimeMs: 1 }),
-        modelStatus({ id: 'vits-zh' }),
-        modelStatus({ id: 'vits-en' })
+        modelStatus({ id: 'tts-melo', fileName: 'model.onnx', path: 'D:/aurora/models/tts-zh' })
       ]),
       download: vi.fn(async () => undefined),
       import: vi.fn(async () => null),
@@ -78,7 +77,7 @@ describe('SettingsPage', () => {
     expect(screen.getByTestId('settings-models')).toBeInTheDocument()
     await screen.findByTestId('model-row-whisper-base')
     expect(screen.getByTestId('model-status-whisper-base')).toHaveTextContent('已安装')
-    expect(screen.getByTestId('model-status-vits-zh')).toHaveTextContent('未安装')
+    expect(screen.getByTestId('model-status-tts-melo')).toHaveTextContent('未安装')
   })
 
   it('主题三选调用 store.setTheme，当前主题高亮', async () => {

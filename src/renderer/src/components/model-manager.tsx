@@ -14,8 +14,7 @@ import { useToastStore } from '../state/toast'
 
 const NAME_KEYS: Record<ModelId, string> = {
   'whisper-base': 'settings.modelWhisperBase',
-  'vits-zh': 'settings.modelVitsZh',
-  'vits-en': 'settings.modelVitsEn',
+  'tts-melo': 'settings.modelTtsMelo',
   sensevoice: 'settings.modelSensevoice',
   'paraformer-zh': 'settings.modelParaformerZh'
 }
