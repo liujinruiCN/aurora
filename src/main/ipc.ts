@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import type { OpenDialogOptions, OpenDialogReturnValue } from 'electron'
 import type { AppInfo } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
 import type { MediaService } from './services/media'
@@ -6,6 +7,11 @@ import type { SettingsService } from './services/settings'
 
 export type IpcHandleLike = {
   handle(channel: string, fn: (event: unknown, ...args: unknown[]) => unknown): void
+}
+
+/** electron dialog 的最小结构（便于注入桩） */
+export interface DialogLike {
+  showOpenDialog(options: OpenDialogOptions): Promise<OpenDialogReturnValue>
 }
 
 export function bindSettings(ipc: IpcHandleLike, svc: SettingsService): void {
@@ -36,5 +42,32 @@ export function bindMedia(ipc: IpcHandleLike, svc: MediaService): void {
       throw new Error('invalid sample rate')
     }
     return svc.decodePcm(path, targetSampleRate)
+  })
+}
+
+const MEDIA_FILTERS = [
+  { name: 'Audio', extensions: ['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac'] },
+  { name: 'Video', extensions: ['mp4', 'webm', 'mov'] },
+  { name: 'All Files', extensions: ['*'] }
+]
+
+const TRANSCRIPT_FILTERS = [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'json'] }]
+
+function filtersFor(kind: unknown): OpenDialogOptions['filters'] | null {
+  if (kind === 'media') return MEDIA_FILTERS
+  if (kind === 'transcript') return TRANSCRIPT_FILTERS
+  return null
+}
+
+/** dialog:open —— 原生文件选择框；取消时返回空数组 */
+export function bindDialog(ipc: IpcHandleLike, dialog: DialogLike): void {
+  ipc.handle(IPC.dialogOpen, async (_event, kind) => {
+    const filters = filtersFor(kind)
+    if (!filters) throw new Error('invalid dialog kind')
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile', 'multiSelections'],
+      filters
+    })
+    return result.canceled ? [] : result.filePaths
   })
 }

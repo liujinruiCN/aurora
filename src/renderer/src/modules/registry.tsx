@@ -16,7 +16,7 @@ export const moduleRegistry: ModuleEntry[] = [
   },
   {
     manifest: { id: 'teleprompter', order: 1, route: '/teleprompter', icon: 'presentation', titleKey: 'nav.teleprompter', descriptionKey: 'dashboard.cardTeleprompter' },
-    Page: placeholder
+    Page: lazy(async () => import('./teleprompter/page'))
   },
   {
     manifest: { id: 'recognize', order: 2, route: '/recognize', icon: 'waveform', titleKey: 'nav.recognize', descriptionKey: 'dashboard.cardRecognize' },

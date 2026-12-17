@@ -22,6 +22,9 @@ const api: AuroraApi = {
     peaks: (path, buckets) => ipcRenderer.invoke(IPC.mediaPeaks, path, buckets),
     decodePcm: (path, targetSampleRate) =>
       ipcRenderer.invoke(IPC.mediaDecodePcm, path, targetSampleRate)
+  },
+  dialog: {
+    open: (kind) => ipcRenderer.invoke(IPC.dialogOpen, kind)
   }
 }
 

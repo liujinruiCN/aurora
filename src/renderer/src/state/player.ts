@@ -1,0 +1,252 @@
+import { create } from 'zustand'
+import type { MediaInfo } from '@shared/media'
+import type { TranscriptDoc } from '@shared/transcript'
+import { parseJson } from '@shared/transcript/parse-json'
+import { parseSrt } from '@shared/transcript/parse-srt'
+import { parseVtt } from '@shared/transcript/parse-vtt'
+import { createClock } from '../lib/playback/create-clock'
+import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from '../lib/playback/media-engine'
+import type { MediaSource, PlaybackClock } from '../lib/playback/types'
+
+export type DisplayMode = 'karaoke' | 'line' | 'scroll'
+
+export interface PlayerState {
+  media: MediaSource | null
+  info: MediaInfo | null
+  doc: TranscriptDoc | null
+  peaks: number[]
+  clock: PlaybackClock | null
+  playing: boolean
+  rate: number
+  volume: number
+  offsetMs: number
+  displayMode: DisplayMode
+  fontSize: number
+  scrollSpeed: number
+  loading: boolean
+  error: string | null
+  engineNote: 'pcm-varispeed' | null
+
+  /** 打开媒体：probe → peaks → createClock → 触发 load（不阻塞等待元数据） */
+  openFile(path: string): Promise<void>
+  /** 导入转写：接受 TranscriptDoc，或按 .srt/.vtt/.json 后缀嗅探并解析文件路径 */
+  openTranscript(input: string | TranscriptDoc): Promise<void>
+  toggle(): Promise<void>
+  seekBy(deltaSec: number): void
+  seek(sec: number): void
+  setRate(rate: number): void
+  setVolume(volume: number): void
+  setOffset(offsetMs: number): void
+  setDisplayMode(mode: DisplayMode): void
+  setFontSize(fontSize: number): void
+  setScrollSpeed(speed: number): void
+  attachTranscriptDoc(doc: TranscriptDoc): void
+  clearError(): void
+  dispose(): void
+}
+
+/** 文件路径 → file:// URL（Windows 反斜杠归一化） */
+export function toFileUrl(path: string): string {
+  return new URL(`file:///${path.replace(/\\/g, '/')}`).href
+}
+
+const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+const clampRate = (rate: number): number =>
+  Math.min(Math.max(Number.isFinite(rate) ? rate : 1, MIN_PLAYBACK_RATE), MAX_PLAYBACK_RATE)
+
+const clamp01 = (value: number): number => Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 1)
+
+/** 读取转写文本（渲染层无 fs；由 file:// URL 读取，正式导入通道在 Plan 2 T12 换成 IPC） */
+async function readTranscriptText(path: string): Promise<string> {
+  const response = await fetch(toFileUrl(path))
+  if (!response.ok) throw new Error(`transcript read failed: ${path}`)
+  return response.text()
+}
+
+/**
+ * 播放器唯一真相源（Plan 2 §5.3/§5.4）。
+ * openFile 规则：loading 同步置 true；load 不阻塞调用方（jsdom 不派发 loadedmetadata）；
+ * openGeneration 保证只有最新一次 open 能写状态（与 PCM 引擎的 loadGeneration 同规则）。
+ */
+export const usePlayerStore = create<PlayerState>((set, get) => {
+  let openGeneration = 0
+  let detachClock: (() => void) | null = null
+
+  return {
+    media: null,
+    info: null,
+    doc: null,
+    peaks: [],
+    clock: null,
+    playing: false,
+    rate: 1,
+    volume: 0.8,
+    offsetMs: 0,
+    displayMode: 'karaoke',
+    fontSize: 32,
+    scrollSpeed: 1,
+    loading: false,
+    error: null,
+    engineNote: null,
+
+    async openFile(path) {
+      const generation = ++openGeneration
+      // 裁定 6：每次 open 重建 clock，先释放上一个
+      detachClock?.()
+      detachClock = null
+      get().clock?.dispose()
+      set({
+        loading: true,
+        error: null,
+        media: null,
+        info: null,
+        peaks: [],
+        clock: null,
+        playing: false,
+        engineNote: null
+      })
+
+      try {
+        const info = await window.aurora.media.probe(path)
+        if (generation !== openGeneration) return
+        const peaksResult = await window.aurora.media.peaks(path)
+        if (generation !== openGeneration) return
+
+        const audioEl = document.createElement('audio')
+        const clock = createClock({
+          info,
+          canPlayType: (type) => audioEl.canPlayType(type),
+          pcm: { decode: (p, rate) => window.aurora.media.decodePcm(p, rate) }
+        })
+        const media: MediaSource = { path, url: toFileUrl(path), info }
+
+        detachClock = clock.subscribe((state) => {
+          if (get().clock !== clock) return
+          if (state.playing !== get().playing) set({ playing: state.playing })
+        })
+        clock.setRate(get().rate)
+
+        set({
+          media,
+          info,
+          peaks: peaksResult.peaks,
+          clock,
+          playing: false,
+          engineNote: clock.ratePitchNote,
+          error: null
+        })
+
+        // 不 await load：媒体元数据在 jsdom 中永不就绪；只有最新 generation 能落地状态
+        void clock
+          .load(media)
+          .then(() => {
+            if (generation !== openGeneration || get().clock !== clock) return
+            set({ loading: false })
+          })
+          .catch((err: unknown) => {
+            if (generation !== openGeneration || get().clock !== clock) return
+            set({ error: errorMessage(err), loading: false })
+          })
+      } catch (err) {
+        if (generation !== openGeneration) return
+        set({ error: errorMessage(err), loading: false })
+      }
+    },
+
+    async openTranscript(input) {
+      if (typeof input !== 'string') {
+        set({ doc: input, error: null })
+        return
+      }
+      const ext = input.toLowerCase().split('.').pop() ?? ''
+      try {
+        const text = await readTranscriptText(input)
+        const doc = ext === 'json' ? parseJson(text) : ext === 'vtt' ? parseVtt(text) : ext === 'srt' ? parseSrt(text) : null
+        if (!doc) throw new Error(`unsupported transcript format: ${ext || '(none)'}`)
+        set({ doc, error: null })
+      } catch (err) {
+        set({ error: errorMessage(err) })
+      }
+    },
+
+    async toggle() {
+      const { clock, playing } = get()
+      if (!clock) return
+      if (playing) {
+        clock.pause()
+        set({ playing: false })
+        return
+      }
+      try {
+        await clock.play()
+        if (get().clock === clock) set({ playing: true })
+      } catch (err) {
+        if (get().clock === clock) set({ error: errorMessage(err) })
+      }
+    },
+
+    seekBy(deltaSec) {
+      const { clock } = get()
+      if (!clock) return
+      clock.seek(clock.getPosition() + deltaSec)
+    },
+
+    seek(sec) {
+      get().clock?.seek(sec)
+    },
+
+    setRate(rate) {
+      const next = clampRate(rate)
+      get().clock?.setRate(next)
+      set({ rate: next })
+    },
+
+    setVolume(volume) {
+      set({ volume: clamp01(volume) })
+    },
+
+    setOffset(offsetMs) {
+      set({ offsetMs: Number.isFinite(offsetMs) ? offsetMs : 0 })
+    },
+
+    setDisplayMode(mode) {
+      set({ displayMode: mode })
+    },
+
+    setFontSize(fontSize) {
+      if (!Number.isFinite(fontSize)) return
+      set({ fontSize: Math.min(Math.max(fontSize, 12), 120) })
+    },
+
+    setScrollSpeed(speed) {
+      if (!Number.isFinite(speed)) return
+      set({ scrollSpeed: Math.min(Math.max(speed, 0.25), 4) })
+    },
+
+    attachTranscriptDoc(doc) {
+      set({ doc })
+    },
+
+    clearError() {
+      set({ error: null })
+    },
+
+    dispose() {
+      openGeneration += 1
+      detachClock?.()
+      detachClock = null
+      get().clock?.dispose()
+      set({
+        media: null,
+        info: null,
+        peaks: [],
+        clock: null,
+        playing: false,
+        loading: false,
+        engineNote: null,
+        error: null
+      })
+    }
+  }
+})

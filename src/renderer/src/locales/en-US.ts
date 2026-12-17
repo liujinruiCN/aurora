@@ -51,6 +51,16 @@ const enUS = {
       speed: 'Playback speed',
       volume: 'Volume'
     },
+    teleprompter: {
+      openMedia: 'Open media',
+      importTranscript: 'Import transcript',
+      dropHint: 'Drop an audio or video file here, or pick one below',
+      supportedFormats: 'Supports MP3 / WAV / FLAC / OGG / M4A / AAC / MP4 / WebM / MOV',
+      emptyTitle: 'Open a media file to start shadowing',
+      loadedHint: 'Import a transcript to start read-along',
+      errorDismiss: 'Dismiss',
+      enginePcm: 'PCM engine: changing speed shifts pitch'
+    },
     settings: {
       title: 'Settings',
       appearance: 'Appearance',

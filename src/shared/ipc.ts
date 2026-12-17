@@ -9,6 +9,7 @@ export const IPC = {
   mediaProbe: 'media:probe',
   mediaPeaks: 'media:peaks',
   mediaDecodePcm: 'media:decodePcm',
+  dialogOpen: 'dialog:open',
   practiceReport: 'practice:report'
 } as const
 
@@ -19,6 +20,13 @@ export interface AppInfo {
   version: string
   platform: string
   isDev: boolean
+}
+
+export type DialogKind = 'media' | 'transcript'
+
+export interface AppDialogApi {
+  /** 打开系统文件选择框，返回所选路径（取消时为空数组） */
+  open(kind: DialogKind): Promise<string[]>
 }
 
 export interface AuroraApi {
@@ -36,4 +44,5 @@ export interface AuroraApi {
     peaks(path: string, buckets?: number): Promise<PeaksResult>
     decodePcm(path: string, targetSampleRate: number): Promise<PcmResult>
   }
+  dialog: AppDialogApi
 }

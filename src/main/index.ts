@@ -1,8 +1,8 @@
-import { app, BrowserWindow, ipcMain, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import { bindApp, bindMedia, bindSettings } from './ipc'
+import { bindApp, bindDialog, bindMedia, bindSettings } from './ipc'
 import { resolveBinsDir } from './services/bins'
 import { createMediaService } from './services/media'
 import { createSettingsService } from './services/settings'
@@ -56,6 +56,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     const binsDir = resolveBinsDir(app.isPackaged, app.getAppPath(), process.resourcesPath)
     bindMedia(ipcMain, createMediaService(binsDir))
+    bindDialog(ipcMain, dialog)
     if (!isDev) {
       session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
         cb({
