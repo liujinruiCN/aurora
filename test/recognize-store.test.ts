@@ -211,6 +211,36 @@ describe('useRecognizeStore', () => {
     expect(fake.aurora.recognition.cancel).toHaveBeenCalledWith('job-1')
   })
 
+  it('启动窗口派生态：job.id 为空时 isStarting=true、cancel 不发起；id 回填后可取消', async () => {
+    const { useRecognizeStore, isStarting } = await loadStore(fake)
+    let resolveStart!: (value: { jobId: string }) => void
+    fake.aurora.recognition.start.mockImplementationOnce(
+      () =>
+        new Promise<{ jobId: string }>((resolve) => {
+          resolveStart = resolve
+        })
+    )
+    useRecognizeStore.getState().setFile({
+      path: 'C:/media/a.wav',
+      name: 'a.wav',
+      size: 9,
+      kind: 'audio'
+    })
+    const pending = useRecognizeStore.getState().start()
+    expect(isStarting(useRecognizeStore.getState())).toBe(true)
+    expect(useRecognizeStore.getState().job).toMatchObject({ id: '', phase: 'preprocess' })
+
+    // 启动窗口内取消无效（无 jobId 可取消）
+    await useRecognizeStore.getState().cancel()
+    expect(fake.aurora.recognition.cancel).not.toHaveBeenCalled()
+
+    resolveStart({ jobId: 'job-1' })
+    await pending
+    expect(isStarting(useRecognizeStore.getState())).toBe(false)
+    await useRecognizeStore.getState().cancel()
+    expect(fake.aurora.recognition.cancel).toHaveBeenCalledWith('job-1')
+  })
+
   it('patchOptions 合并输出格式（去重并按固定顺序）；reset 清空任务态', async () => {
     const { useRecognizeStore } = await loadStore(fake)
     useRecognizeStore.getState().patchOptions({ outputs: ['srt', 'txt', 'srt'] })

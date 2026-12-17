@@ -4,7 +4,7 @@ import { GearSix } from '@phosphor-icons/react'
 import type { EngineId, OutputFormat, RecognitionBackend } from '@shared/recognition'
 import { OUTPUT_FORMATS } from '@shared/recognition'
 import { Button } from '../../../components/ui/button'
-import { useRecognizeStore } from '../../../state/recognize'
+import { useRecognizeStarting, useRecognizeStore } from '../../../state/recognize'
 
 const BACKENDS: RecognitionBackend[] = ['auto', 'text', 'stt', 'ocr']
 
@@ -41,7 +41,10 @@ export function ParamsPanel(): React.JSX.Element {
   const showEngineHint =
     selectedEngine !== undefined &&
     (!selectedEngine.available || selectedEngine.modelPresent === false)
-  const canStart = file !== null && job === null
+  // 至少一种输出格式 + 有文件 + 无运行中任务（含启动窗口）才可开始
+  const canStart = file !== null && job === null && options.outputs.length > 0
+  // 启动窗口：job 已建立但 jobId 未回，取消无从发起 → 按钮可见但禁用
+  const starting = useRecognizeStarting()
   const allFormats = options.outputs.length === OUTPUT_FORMATS.length
 
   const toggleFormat = (format: OutputFormat, checked: boolean): void => {
@@ -222,6 +225,7 @@ export function ParamsPanel(): React.JSX.Element {
             data-testid="cancel-btn"
             variant="subtle"
             size="md"
+            disabled={starting}
             onClick={() => void cancel()}
             className="flex-1"
           >

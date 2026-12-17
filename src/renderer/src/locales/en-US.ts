@@ -102,6 +102,7 @@ const enUS = {
       modelHintAction: 'Open settings',
       start: 'Start recognition',
       cancel: 'Cancel',
+      running: 'Recognition running',
       errorDismiss: 'Dismiss',
       options: {
         engine: 'Engine',

@@ -101,6 +101,7 @@ const zhCN = {
       modelHintAction: '前往设置',
       start: '开始识别',
       cancel: '取消',
+      running: '识别进行中',
       errorDismiss: '关闭提示',
       options: {
         engine: '识别引擎',

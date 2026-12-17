@@ -33,16 +33,21 @@ function formatBytes(size: number): string {
  * 识别页拖拽区：整卡片可拖放/点击（dialog.open('any')）。
  * 动效：向下箭头循环浮动（2.2s；respect prefers-reduced-motion）；
  * 拖入时卡片放大 1.02 + 强调描边发光。
+ * 任务进行中（含启动窗口 job.id 为空）锁住换文件/移除，避免中途换参。
  */
 export function Dropzone(): React.JSX.Element {
   const { t } = useTranslation()
   const file = useRecognizeStore((state) => state.file)
+  const job = useRecognizeStore((state) => state.job)
   const setFile = useRecognizeStore((state) => state.setFile)
   const setError = useRecognizeStore((state) => state.setError)
   const [dragOver, setDragOver] = useState(false)
   const reducedMotion = usePrefersReducedMotion()
+  /** 运行中：禁止拖放/选择/移除（任务与输入文件绑定） */
+  const busy = job !== null
 
   const pick = async (): Promise<void> => {
+    if (busy) return
     try {
       const paths = await window.aurora.dialog.open('any')
       const first = paths[0]
@@ -57,6 +62,7 @@ export function Dropzone(): React.JSX.Element {
   const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
     event.preventDefault()
     setDragOver(false)
+    if (busy) return
     const dropped = event.dataTransfer.files[0]
     if (!dropped) return
     // F1：Electron 32 起 File.path 移除；经 preload webUtils.getPathForFile 取磁盘路径
@@ -81,11 +87,15 @@ export function Dropzone(): React.JSX.Element {
       <Card
         data-testid="recognize-dropzone"
         data-drag-over={dragOver}
-        role="button"
+        data-busy={busy}
+        role="group"
         tabIndex={0}
-        aria-label={t('recognize.dropHint')}
+        aria-label={t('recognize.title')}
+        aria-busy={busy}
         onClick={() => void pick()}
         onKeyDown={(event) => {
+          // 只在卡片自身聚焦时接管 Enter/Space：内部按钮保留原生键盘行为，不被外层劫持
+          if (event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
             void pick()
@@ -93,14 +103,19 @@ export function Dropzone(): React.JSX.Element {
         }}
         onDragOver={(event) => {
           event.preventDefault()
-          setDragOver(true)
+          if (!busy) setDragOver(true)
         }}
-        onDragLeave={() => setDragOver(false)}
+        onDragLeave={(event) => {
+          // dragleave 在子元素间移动也会冒泡触发：仅在指针真正离开卡片时清除
+          const related = event.relatedTarget as Node | null
+          if (!related || !event.currentTarget.contains(related)) setDragOver(false)
+        }}
         onDrop={handleDrop}
         className={cn(
-          'flex min-h-[380px] cursor-pointer flex-col items-center justify-center gap-4 border-2 border-dashed p-8 text-center transition-colors',
+          'flex min-h-[380px] flex-col items-center justify-center gap-4 border-2 border-dashed p-8 text-center transition-colors',
+          busy ? 'cursor-default' : 'cursor-pointer',
           dragOver
-            ? 'border-accent bg-accent/10 shadow-[0_0_40px_rgba(139,92,246,0.28)]'
+            ? 'border-accent bg-accent/10 shadow-[0_0_var(--glow-radius)_var(--heat-1)]'
             : 'border-line hover:border-line-strong'
         )}
       >
@@ -120,10 +135,17 @@ export function Dropzone(): React.JSX.Element {
           <p className="text-xs text-faint">{t('recognize.formatsLine')}</p>
         </div>
 
+        {busy && (
+          <p data-testid="dropzone-running" className="text-xs text-secondary">
+            {t('recognize.running')}…
+          </p>
+        )}
+
         <Button
           data-testid="recognize-open"
           variant="primary"
           size="md"
+          disabled={busy}
           onClick={(event) => {
             event.stopPropagation()
             void pick()
@@ -148,8 +170,9 @@ export function Dropzone(): React.JSX.Element {
               data-testid="file-clear"
               aria-label={t('recognize.fileClear')}
               title={t('recognize.fileClear')}
+              disabled={busy}
               onClick={() => setFile(null)}
-              className="flex h-5 w-5 items-center justify-center rounded-full text-secondary transition-colors hover:bg-surface-2 hover:text-primary"
+              className="flex h-5 w-5 items-center justify-center rounded-full text-secondary transition-colors hover:bg-surface-2 hover:text-primary disabled:pointer-events-none disabled:opacity-40"
             >
               <X size={11} weight="bold" />
             </button>

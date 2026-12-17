@@ -88,6 +88,19 @@ export const DEFAULT_RECOGNITION_OPTIONS: RecognitionOptions = {
   outputs: ['txt', 'srt']
 }
 
+/**
+ * 启动窗口派生态：job 已建立但 recognition.start 尚未返回 jobId（id 为空）。
+ * 此期间取消/换文件无效（cancel 会拒绝空 id），UI 据此禁用取消按钮。
+ */
+export function isStarting(state: Pick<RecognizeState, 'job'>): boolean {
+  return state.job !== null && state.job.id === ''
+}
+
+/** 订阅启动窗口派生状态（避免组件内重复写 job.id === '' 的判断） */
+export function useRecognizeStarting(): boolean {
+  return useRecognizeStore(isStarting)
+}
+
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'ape', 'wma'])
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi'])
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif'])

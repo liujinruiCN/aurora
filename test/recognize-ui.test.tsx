@@ -92,6 +92,68 @@ describe('Dropzone', () => {
     expect(card).toHaveAttribute('data-drag-over', 'false')
   })
 
+  it('dragleave 仅在指针真正离开卡片时清除 dragOver（子元素间移动不清除）', () => {
+    // jsdom 未实现 DragEvent（fireEvent 会退化为 Event 丢弃 init）：用 MouseEvent 垫片
+    // 让 relatedTarget 通过原生构造参数进入事件
+    const win = window as unknown as { DragEvent?: typeof MouseEvent }
+    const original = win.DragEvent
+    class DragEventShim extends MouseEvent {}
+    win.DragEvent = DragEventShim as unknown as typeof MouseEvent
+    try {
+      render(<Dropzone />)
+      const card = screen.getByTestId('recognize-dropzone')
+      fireEvent.dragOver(card)
+      expect(card).toHaveAttribute('data-drag-over', 'true')
+
+      // relatedTarget 仍在卡片内：视为内部移动，保持放大态（防闪烁）
+      fireEvent.dragLeave(card, { relatedTarget: screen.getByTestId('dropzone-arrow') })
+      expect(card).toHaveAttribute('data-drag-over', 'true')
+
+      // relatedTarget 为空：指针离开
+      fireEvent.dragLeave(card, { relatedTarget: null })
+      expect(card).toHaveAttribute('data-drag-over', 'false')
+    } finally {
+      win.DragEvent = original
+    }
+  })
+
+  it('回车只在卡片自身聚焦时触发选择；内部按钮按键不被外层劫持', () => {
+    const aurora = stubAurora()
+    render(<Dropzone />)
+    const card = screen.getByTestId('recognize-dropzone')
+
+    // 卡片自身聚焦 + Enter → 打开选择对话框
+    fireEvent.keyDown(card, { key: 'Enter' })
+    expect(aurora.dialog.open).toHaveBeenCalledTimes(1)
+
+    // 内部按钮上的 Enter 不冒泡触发卡片选择（按钮自身原生行为保留）
+    fireEvent.keyDown(screen.getByTestId('recognize-open'), { key: 'Enter' })
+    expect(aurora.dialog.open).toHaveBeenCalledTimes(1)
+
+    // 容器语义：group 而非 button（不再伪装成按钮）
+    expect(card).not.toHaveAttribute('role', 'button')
+    expect(card).toHaveAttribute('role', 'group')
+  })
+
+  it('任务进行中：禁用选择/移除与拖放，显示“识别进行中”', () => {
+    act(() => {
+      useRecognizeStore.setState({
+        file: { path: 'D:/media/sine.wav', name: 'sine.wav', size: 0, kind: 'audio' },
+        job: { id: '', phase: 'preprocess', progress: 0 }
+      })
+    })
+    render(<Dropzone />)
+    const card = screen.getByTestId('recognize-dropzone')
+    expect(card).toHaveAttribute('data-busy', 'true')
+    expect(screen.getByTestId('dropzone-running')).toHaveTextContent('识别进行中')
+    expect(screen.getByTestId('recognize-open')).toBeDisabled()
+    expect(screen.getByTestId('file-clear')).toBeDisabled()
+
+    // 运行中不进入拖放态（drop 处理被锁）
+    fireEvent.dragOver(card)
+    expect(card).toHaveAttribute('data-drag-over', 'false')
+  })
+
   it('已选文件显示名称+大小 chip，可移除', () => {
     act(() => {
       useRecognizeStore.getState().setFile({
@@ -168,6 +230,42 @@ describe('ParamsPanel', () => {
     expect(screen.getByTestId('opt-normalize')).toBeChecked()
     expect(screen.getByTestId('opt-diarize')).toBeDisabled()
     expect(screen.getByTestId('opt-diarize-hint')).toHaveTextContent('需要质量引擎（后续计划）')
+  })
+
+  it('canStart 还要求至少一种输出格式：全不选时开始禁用', () => {
+    act(() => {
+      useRecognizeStore.getState().setFile({
+        path: 'D:/media/sine.wav',
+        name: 'sine.wav',
+        size: 0,
+        kind: 'audio'
+      })
+    })
+    renderPanel()
+    expect(screen.getByTestId('start-btn')).toBeEnabled()
+
+    // 清空默认两项 → 无输出格式 → 开始禁用
+    fireEvent.click(screen.getByTestId('fmt-txt'))
+    fireEvent.click(screen.getByTestId('fmt-srt'))
+    expect(useRecognizeStore.getState().options.outputs).toHaveLength(0)
+    expect(screen.getByTestId('start-btn')).toBeDisabled()
+
+    // 勾回一项即恢复可开始
+    fireEvent.click(screen.getByTestId('fmt-md'))
+    expect(screen.getByTestId('start-btn')).toBeEnabled()
+  })
+
+  it('启动窗口（job.id 为空）取消按钮可见但禁用', () => {
+    act(() => {
+      useRecognizeStore.setState({
+        file: { path: 'D:/media/sine.wav', name: 'sine.wav', size: 0, kind: 'audio' },
+        job: { id: '', phase: 'preprocess', progress: 0 }
+      })
+    })
+    renderPanel()
+    expect(screen.queryByTestId('start-btn')).not.toBeInTheDocument()
+    expect(screen.getByTestId('cancel-btn')).toBeVisible()
+    expect(screen.getByTestId('cancel-btn')).toBeDisabled()
   })
 
   it('fmt-all 全选/清空；引擎模型缺失时显示设置提示', () => {
