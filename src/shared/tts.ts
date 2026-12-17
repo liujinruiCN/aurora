@@ -1,5 +1,5 @@
 import type { RegisterResult } from './library'
-import type { TranscriptWord } from './transcript'
+import type { TranscriptDoc, TranscriptWord } from './transcript'
 
 /**
  * TTS（Plan 3 T6）共享层：纯函数与 IPC 数据结构。
@@ -26,8 +26,14 @@ export interface TtsSynthesizeInput {
   titleHint?: string
 }
 
-/** tts:synthesize 返回：注册结果 + 合成出的 wav 路径 */
-export type TtsSynthesizeResult = RegisterResult & { outputWavPath: string }
+/**
+ * tts:synthesize 返回：注册结果 + 合成出的 wav 路径 + 词级正文。
+ * doc 供结果面板「TTS 合成后练习」直接 openTranscript（T8）。
+ */
+export type TtsSynthesizeResult = RegisterResult & {
+  outputWavPath: string
+  doc: TranscriptDoc
+}
 
 /** CJK 判定（Han/假名/Hangul；与 interpolate/whisper provider 的口径一致） */
 const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u

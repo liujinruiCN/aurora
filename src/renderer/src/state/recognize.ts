@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { MaterialEntry, RecordEntry } from '@shared/library'
 import type { ModelStatus } from '@shared/models'
+import type { TranscriptDoc } from '@shared/transcript'
 import type {
   EngineId,
   EngineStatus,
@@ -42,6 +43,8 @@ export interface RecognizeResult {
   material: MaterialEntry
   isNewMaterial: boolean
   outputs: string[]
+  /** done 事件携带的后处理正文；段落编辑 / 送入提词器的唯一数据源（T8） */
+  doc: TranscriptDoc | null
 }
 
 export type ToastMessage = 'done' | 'canceled'
@@ -70,6 +73,8 @@ export interface RecognizeState {
   patchOptions(partial: Partial<RecognitionOptions>): void
   start(): Promise<void>
   cancel(): Promise<void>
+  /** 段落编辑落库后回写：新正文 + 主进程返回的记录（wordCount 已同步）；无结果时 no-op */
+  setResultDoc(doc: TranscriptDoc, record: RecordEntry): void
   reset(): void
   setError(message: string | null): void
   clearError(): void
@@ -156,7 +161,8 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
           record: event.record,
           material: event.material,
           isNewMaterial: event.isNewMaterial !== false,
-          outputs: event.outputs ?? []
+          outputs: event.outputs ?? [],
+          doc: event.doc ?? null
         },
         toast: { message: 'done', variant: 'success', duplicate: event.isNewMaterial === false }
       })
@@ -269,6 +275,12 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
       } catch (err) {
         set({ error: errorMessage(err) })
       }
+    },
+
+    setResultDoc(doc, record) {
+      const result = get().result
+      if (result === null) return
+      set({ result: { ...result, doc, record } })
     },
 
     reset() {

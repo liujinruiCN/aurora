@@ -241,6 +241,31 @@ describe('useRecognizeStore', () => {
     expect(fake.aurora.recognition.cancel).toHaveBeenCalledWith('job-1')
   })
 
+  it('done 事件携带 doc 存入 result；setResultDoc 回写正文与记录（无 result 时 no-op）', async () => {
+    const { useRecognizeStore } = await loadStore(fake)
+    const doc = {
+      version: 1 as const,
+      segments: [
+        { text: 'hi', start: 0, end: 1, words: [{ text: 'hi', start: 0, end: 1 }] }
+      ]
+    }
+    useRecognizeStore.getState().setFile({ path: 'C:/a.wav', name: 'a.wav', size: 1, kind: 'audio' })
+    await useRecognizeStore.getState().start()
+    fake.emit(doneEvent({ doc }))
+    expect(useRecognizeStore.getState().result?.doc).toEqual(doc)
+
+    const nextDoc = { ...doc, segments: [{ ...doc.segments[0]!, text: 'yo' }] }
+    const updated = { ...doneEvent().record!, wordCount: 7 }
+    useRecognizeStore.getState().setResultDoc(nextDoc, updated)
+    expect(useRecognizeStore.getState().result?.doc).toEqual(nextDoc)
+    expect(useRecognizeStore.getState().result?.record.wordCount).toBe(7)
+
+    // 结果已重置：setResultDoc 不重建 result
+    useRecognizeStore.getState().reset()
+    useRecognizeStore.getState().setResultDoc(nextDoc, updated)
+    expect(useRecognizeStore.getState().result).toBeNull()
+  })
+
   it('patchOptions 合并输出格式（去重并按固定顺序）；reset 清空任务态', async () => {
     const { useRecognizeStore } = await loadStore(fake)
     useRecognizeStore.getState().patchOptions({ outputs: ['srt', 'txt', 'srt'] })

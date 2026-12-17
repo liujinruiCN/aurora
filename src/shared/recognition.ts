@@ -1,4 +1,5 @@
 import type { MaterialEntry, RecordEntry } from './library'
+import type { TranscriptDoc } from './transcript'
 
 /** 识别后端：auto 由服务层按输入类型选择具体后端 */
 export type RecognitionBackend = 'auto' | 'text' | 'stt' | 'ocr'
@@ -46,6 +47,8 @@ export interface JobEvent {
   material?: MaterialEntry
   isNewMaterial?: boolean
   outputs?: string[]
+  /** done 携带的后处理正文（结果面板渲染/段落编辑/送入提词器，T8） */
+  doc?: TranscriptDoc
   error?: string
 }
 

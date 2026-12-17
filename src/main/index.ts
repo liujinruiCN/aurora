@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -14,6 +14,7 @@ import {
   bindModels,
   bindPractice,
   bindRecognition,
+  bindRecognitionReveal,
   bindSettings,
   bindTts
 } from './ipc'
@@ -132,6 +133,8 @@ if (!app.requestSingleInstanceLock()) {
       }
     })
     bindRecognition(ipcMain, { service: recognition, dialog })
+    // 结果面板输出定位（T8）：recognition:revealOutputs → shell.showItemInFolder
+    bindRecognitionReveal(ipcMain, shell)
     // TTS 合成闭环（Plan 3 T6）：sherpa 优先（模型目录就绪才激活）→ SAPI 保底；
     // wav 落在 cache/tts/<sha256>.wav，合成后经 library 注册为 'tts' 材料。
     const ffprobeBin = join(binsDir, 'ffprobe.exe')

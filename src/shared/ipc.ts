@@ -23,6 +23,8 @@ export const IPC = {
   recognitionCancel: 'recognition:cancel',
   recognitionEngines: 'recognition:engines',
   recognitionPickOutputDir: 'recognition:pickOutputDir',
+  /** 结果面板输出定位：shell.showItemInFolder（T8） */
+  recognitionRevealOutputs: 'recognition:revealOutputs',
   /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
   recognitionEvent: 'recognition:event',
   libraryUpdateTranscript: 'library:updateTranscript',
@@ -88,6 +90,8 @@ export interface AuroraApi {
     engines(): Promise<EngineStatus[]>
     /** 选择输出目录（目录对话框；取消返回 null） */
     pickOutputDir(): Promise<string | null>
+    /** 在系统文件管理器中定位输出文件（主进程校验路径存在） */
+    revealOutputs(path: string): Promise<void>
     /** 订阅识别事件广播，返回退订函数 */
     onEvent(cb: (event: JobEvent) => void): () => void
   }

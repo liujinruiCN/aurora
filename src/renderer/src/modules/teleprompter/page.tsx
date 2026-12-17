@@ -188,6 +188,23 @@ export default function TeleprompterPage(): React.JSX.Element {
             <TeleprompterStage />
           </Card>
         </div>
+      ) : player.doc !== null ? (
+        // 仅文稿态（识别结果「仅打开提词器」/TTS 源等无媒体场景）：无波形与传输控件，
+        // 保留显示控制（滚动/行模式）与导出，舞台按静态位置渲染。
+        <div data-testid="tp-doconly" className="flex min-h-0 flex-1 flex-col gap-4">
+          {!focusMode && (
+            <Card className="p-4" data-testid="tp-doconly-controls">
+              <DisplayBar />
+              <ImportExport />
+            </Card>
+          )}
+          <Card
+            data-testid="tp-stage"
+            className="flex min-h-[240px] flex-1 overflow-hidden"
+          >
+            <TeleprompterStage />
+          </Card>
+        </div>
       ) : (
         <Card
           data-testid="tp-dropzone"

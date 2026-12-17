@@ -7,19 +7,25 @@ import { cn } from '../../lib/cn'
 import { useRecognizeStore } from '../../state/recognize'
 import { Dropzone } from './components/dropzone'
 import { ParamsPanel } from './components/params-panel'
+import { ResultPanel } from './components/result-panel'
 
 /**
- * 识别工作台（Plan 3 T7）：左侧动效拖拽区 + 任务进度，右侧参数面板；
- * 事件驱动的 toast（成功/取消）与错误条由 store 状态渲染。结果面板在 T8 接续。
+ * 识别工作台（Plan 3 T7/T8）：无结果时 = 动效拖拽区 + 参数面板；
+ * 识别成功（job===null 且 result 存在）后主区切换为结果面板，拖拽区隐藏，
+ * 顶部「再识别一段」重置回拖拽态。事件驱动的 toast/error 条始终由 store 状态渲染。
  */
 export default function RecognizePage(): React.JSX.Element {
   const { t } = useTranslation()
   const job = useRecognizeStore((state) => state.job)
+  const result = useRecognizeStore((state) => state.result)
   const error = useRecognizeStore((state) => state.error)
   const toast = useRecognizeStore((state) => state.toast)
   const init = useRecognizeStore((state) => state.init)
+  const reset = useRecognizeStore((state) => state.reset)
+  const setFile = useRecognizeStore((state) => state.setFile)
   const clearError = useRecognizeStore((state) => state.clearError)
   const dismissToast = useRecognizeStore((state) => state.dismissToast)
+  const showResult = job === null && result !== null
 
   // 挂载即初始化：事件订阅（模块级单例守卫）+ 引擎可用性
   useEffect(() => {
@@ -98,14 +104,34 @@ export default function RecognizePage(): React.JSX.Element {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px] gap-4">
-        <div className="flex min-h-0 flex-col">
-          <Dropzone />
+      {showResult ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
+          <div className="flex justify-end">
+            <Button
+              data-testid="recognize-again"
+              variant="subtle"
+              size="sm"
+              onClick={() => {
+                // 结果已消费：整体复位回拖拽态（清结果 + 清文件选择）
+                reset()
+                setFile(null)
+              }}
+            >
+              {t('recognize.result.recognizeAgain')}
+            </Button>
+          </div>
+          <ResultPanel />
         </div>
-        <Card data-testid="recognize-params-card" className="overflow-y-auto p-4">
-          <ParamsPanel />
-        </Card>
-      </div>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_320px] gap-4">
+          <div className="flex min-h-0 flex-col">
+            <Dropzone />
+          </div>
+          <Card data-testid="recognize-params-card" className="overflow-y-auto p-4">
+            <ParamsPanel />
+          </Card>
+        </div>
+      )}
     </div>
   )
 }

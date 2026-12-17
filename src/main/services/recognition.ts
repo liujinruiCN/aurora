@@ -332,7 +332,9 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
         record: registered.record,
         material: registered.material,
         isNewMaterial: registered.isNewMaterial,
-        outputs
+        outputs,
+        // T8：结果面板需要正文（渲染段落 / 段落编辑 / 送入提词器），随 done 一并广播
+        doc: processed
       })
     } catch (err) {
       const canceled = isCanceled(item) || (err instanceof Error && err.message === 'canceled')

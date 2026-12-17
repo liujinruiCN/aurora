@@ -5,6 +5,7 @@ import {
   bindMedia,
   bindModels,
   bindRecognition,
+  bindRecognitionReveal,
   bindSettings,
   bindTts
 } from '../src/main/ipc'
@@ -199,6 +200,30 @@ describe('bindRecognition', () => {
   })
 })
 
+describe('bindRecognitionReveal', () => {
+  it('校验路径存在后调用 shell.showItemInFolder；不存在/非法路径拒绝', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-reveal-'))
+    try {
+      const file = join(dir, 'out.txt')
+      await writeFile(file, 'x', 'utf8')
+      const ipc = fakeIpc()
+      const shell = { showItemInFolder: vi.fn() }
+      bindRecognitionReveal(ipc, shell)
+
+      await expect(ipc.invoke(IPC.recognitionRevealOutputs, file)).resolves.toBeUndefined()
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(file)
+
+      await expect(
+        ipc.invoke(IPC.recognitionRevealOutputs, join(dir, 'missing.txt'))
+      ).rejects.toThrow('invalid path')
+      await expect(ipc.invoke(IPC.recognitionRevealOutputs, 42)).rejects.toThrow('invalid path')
+      expect(shell.showItemInFolder).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('bindDialog', () => {
   it("'any' 枚举音频/视频/图片/文本扩展（Ruling Q18），非法 kind 拒绝", async () => {
     const ipc = fakeIpc()
@@ -321,6 +346,10 @@ describe('bindTts', () => {
     )
     expect(result.outputWavPath).toBe('D:/cache/tts/deadbeef.wav')
     expect(result.isNewMaterial).toBe(true)
+    // T8：合成结果携带 doc（text/ocr 源「TTS 合成后练习」直接 openTranscript 使用）
+    expect((result as unknown as { doc: { segments: Array<{ text: string }> } }).doc.segments[0]?.text).toBe(
+      'Hello Aurora'
+    )
   })
 
   it('titleHint 缺省时用文本首行作标题', async () => {

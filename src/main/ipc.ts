@@ -243,6 +243,22 @@ export function bindRecognition(ipc: IpcHandleLike, deps: RecognitionIpcDeps): v
   })
 }
 
+/** 文件管理器最小结构（便于注入桩） */
+export interface ShellLike {
+  showItemInFolder(path: string): void
+}
+
+/**
+ * recognition:revealOutputs（Plan 3 T8）：结果面板「定位」——
+ * 校验路径存在后交给 shell.showItemInFolder（不等待，同步返回）。
+ */
+export function bindRecognitionReveal(ipc: IpcHandleLike, shell: ShellLike): void {
+  ipc.handle(IPC.recognitionRevealOutputs, (_event, path) => {
+    assertPath(path)
+    shell.showItemInFolder(path)
+  })
+}
+
 /**
  * library:updateTranscript（Plan 3 T8 消费，本任务先注册）：
  * doc 经 shared parseJson 严格校验（含词级 uncertain 保留）后覆盖写。
@@ -327,6 +343,7 @@ export function bindTts(ipc: IpcHandleLike, deps: TtsIpcDeps): void {
       durationMs: synth.durationMs,
       titleHint
     })
-    return { ...registered, outputWavPath: synth.wavPath }
+    // T8：doc 随结果返回，「TTS 合成后练习」直接 openTranscript（词级时间已就绪）
+    return { ...registered, outputWavPath: synth.wavPath, doc: synth.doc }
   })
 }
