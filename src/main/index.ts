@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron'
 import { existsSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
 import { fromMediaUrl } from '@shared/media-url'
 import {
   bindApp,
+  bindAppPaths,
   bindDialog,
   bindDialogSave,
   bindFiles,
@@ -114,6 +115,7 @@ if (!app.requestSingleInstanceLock()) {
     const modelsDir = app.isPackaged
       ? join(auroraDir, 'models')
       : join(app.getAppPath(), 'resources', 'models')
+    const exportsDir = join(auroraDir, 'exports')
     const libraryDir = join(auroraDir, 'library')
     const library = createLibraryService(libraryDir)
     bindLibraryUpdate(ipcMain, library)
@@ -123,8 +125,24 @@ if (!app.requestSingleInstanceLock()) {
     bindStats(ipcMain, createStatsService({ library, practice }))
     // 每周抽题（Plan 4 T2）：library/weekly.json（同周幂等，重抽覆盖）
     bindWeek(ipcMain, createWeekService({ library, file: join(libraryDir, 'weekly.json') }))
-    // 模型资产 list（T7 识别页引擎可用性提示；下载/导入留待设置页）
-    bindModels(ipcMain, createModelManager(modelsDir))
+    // 模型管理（T7）：list 供识别页提示；download/import/remove 供设置页，
+    // 下载进度经 models:progress 广播到所有窗口。
+    bindModels(ipcMain, createModelManager(modelsDir), {
+      dialog,
+      broadcast: (channel, payload) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          win.webContents.send(channel, payload)
+        }
+      }
+    })
+    // 存储设置（T7）：三目录 + 白名单目录打开（模型目录可能尚未创建，打开前补建）
+    bindAppPaths(ipcMain, {
+      paths: { modelsDir, exportsDir, userDataDir: app.getPath('userData') },
+      shell,
+      mkdir: async (path) => {
+        await mkdir(path, { recursive: true })
+      }
+    })
     const recognition = createRecognitionService({
       providers: {
         'whisper-base': createWhisperProvider({
@@ -136,7 +154,7 @@ if (!app.requestSingleInstanceLock()) {
         ocr: createOcrProvider({ tessdataDir: join(modelsDir, 'tessdata') })
       },
       library,
-      exportsDir: join(auroraDir, 'exports'),
+      exportsDir,
       tmpDir: join(cacheDir, 'recognition'),
       ffmpegBin: join(binsDir, 'ffmpeg.exe'),
       emit: (event) => {

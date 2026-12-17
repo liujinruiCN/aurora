@@ -4,7 +4,7 @@ import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { join } from 'node:path'
-import type { ModelId, ModelKind, ModelStatus } from '@shared/models'
+import { MODEL_CATALOG_META, type ModelId, type ModelKind, type ModelStatus } from '@shared/models'
 
 export type { ModelId, ModelKind, ModelStatus } from '@shared/models'
 
@@ -21,45 +21,39 @@ export interface ModelEntry {
   bytes: number
 }
 
-/**
- * dev 模型目录 resources/models/（gitignore，由 scripts/fetch-models.mjs 填充）；
- * 生产环境用 userData 目录。实际 sha256 以 .hashes.json 学习值为准（Ruling Q9）。
- */
-export const MODEL_CATALOG: readonly ModelEntry[] = [
-  {
-    id: 'whisper-base',
-    kind: 'whisper',
-    fileName: 'ggml-base.bin',
+/** 下载源与校验（元数据 fileName/bytes 与渲染进程共享，见 MODEL_CATALOG_META） */
+const CATALOG_SOURCES: Record<ModelId, { urls: string[]; sha256: string }> = {
+  'whisper-base': {
     urls: [
       'https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
       'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin'
     ],
-    sha256: BOOTSTRAP_SHA256,
-    bytes: 147951465
+    sha256: BOOTSTRAP_SHA256
   },
-  {
-    id: 'vits-zh',
-    kind: 'tts',
-    fileName: 'vits-zh-hf-fanchen-C.onnx',
+  'vits-zh': {
     urls: [
       'https://hf-mirror.com/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/vits-zh-hf-fanchen-C.onnx',
       'https://huggingface.co/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/vits-zh-hf-fanchen-C.onnx'
     ],
-    sha256: BOOTSTRAP_SHA256,
-    bytes: 121266652
+    sha256: BOOTSTRAP_SHA256
   },
-  {
-    id: 'vits-en',
-    kind: 'tts',
-    fileName: 'en_US-lessac-medium.onnx',
+  'vits-en': {
     urls: [
       'https://hf-mirror.com/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx',
       'https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx'
     ],
-    sha256: BOOTSTRAP_SHA256,
-    bytes: 63201425
+    sha256: BOOTSTRAP_SHA256
   }
-]
+}
+
+/**
+ * dev 模型目录 resources/models/（gitignore，由 scripts/fetch-models.mjs 填充）；
+ * 生产环境用 userData 目录。实际 sha256 以 .hashes.json 学习值为准（Ruling Q9）。
+ */
+export const MODEL_CATALOG: readonly ModelEntry[] = MODEL_CATALOG_META.map((meta) => ({
+  ...meta,
+  ...CATALOG_SOURCES[meta.id]
+}))
 
 export interface DownloadProgress {
   received: number

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AuroraApi } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
+import type { ModelProgressEvent } from '@shared/models'
 import type { JobEvent } from '@shared/recognition'
 
 // P11：app:openFile 是一次性广播，可能在页面订阅前到达（preload 先于 React 挂载，
@@ -23,6 +24,8 @@ const api: AuroraApi = {
   },
   app: {
     info: () => ipcRenderer.invoke(IPC.appInfo),
+    paths: () => ipcRenderer.invoke(IPC.appPaths),
+    openDir: (path) => ipcRenderer.invoke(IPC.appOpenDir, path),
     onOpenFile: (cb) => {
       openFileSubs.add(cb)
       if (pendingOpenFile !== null) {
@@ -86,7 +89,18 @@ const api: AuroraApi = {
       webUtils.getPathForFile(file as Parameters<typeof webUtils.getPathForFile>[0])
   },
   models: {
-    list: () => ipcRenderer.invoke(IPC.modelsList)
+    list: () => ipcRenderer.invoke(IPC.modelsList),
+    download: (id) => ipcRenderer.invoke(IPC.modelsDownload, { id }),
+    import: (id) => ipcRenderer.invoke(IPC.modelsImport, { id }),
+    remove: (id) => ipcRenderer.invoke(IPC.modelsRemove, { id }),
+    onProgress: (cb) => {
+      // 广播事件（非一次性），退订时须移除同一 listener 引用
+      const listener = (_event: unknown, event: ModelProgressEvent): void => cb(event)
+      ipcRenderer.on(IPC.modelsProgress, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.modelsProgress, listener)
+      }
+    }
   },
   activity: {
     summary: () => ipcRenderer.invoke(IPC.activitySummary)

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  bindAppPaths,
   bindDialog,
   bindLibraryQueries,
   bindLibraryUpdate,
@@ -15,8 +16,9 @@ import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
 import type { TtsService } from '../src/main/services/tts'
-import { IPC } from '../src/shared/ipc'
-import type { ModelStatus } from '../src/shared/models'
+import type { DownloadProgress } from '../src/main/services/models'
+import { IPC, type AppPaths } from '../src/shared/ipc'
+import type { ModelId, ModelStatus } from '../src/shared/models'
 import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -258,6 +260,141 @@ describe('bindModels', () => {
     const manager = { list: vi.fn(async () => statuses) }
     bindModels(ipc, manager)
     expect(await ipc.invoke(IPC.modelsList)).toEqual(statuses)
+  })
+})
+
+describe('bindModels 下载/导入/删除（Plan 4 T7）', () => {
+  /** 带进度回调的下载桩：手动控制 settle，便于断言 fire-and-forget 语义 */
+  function fakeModels() {
+    let settle: { resolve(): void; reject(err: Error): void } | null = null
+    const download = vi.fn<
+      (id: ModelId, onProgress?: (p: DownloadProgress) => void) => Promise<void>
+    >((_id, onProgress) => {
+      onProgress?.({ received: 5, total: 10 })
+      return new Promise<void>((resolve, reject) => {
+        settle = { resolve, reject }
+      })
+    })
+    return {
+      list: vi.fn(async () => [] as ModelStatus[]),
+      download,
+      importLocal: vi.fn(async (_id: ModelId, _filePath: string) => undefined),
+      remove: vi.fn(async (_id: ModelId) => undefined),
+      resolveDownload(): void {
+        settle?.resolve()
+      },
+      rejectDownload(err: Error): void {
+        settle?.reject(err)
+      }
+    }
+  }
+
+  /** 让 fire-and-forget 的微任务链落定 */
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('models:download 校验 id 后异步启动，进度/完成经 models:progress 广播', async () => {
+    const ipc = fakeIpc()
+    const models = fakeModels()
+    const events: Array<{ channel: string; payload: unknown }> = []
+    bindModels(ipc, models, {
+      broadcast: (channel, payload) => events.push({ channel, payload })
+    })
+
+    await expect(ipc.invoke(IPC.modelsDownload, { id: 'bogus' })).rejects.toThrow(
+      'invalid model id'
+    )
+    await expect(ipc.invoke(IPC.modelsDownload, null)).rejects.toThrow('invalid model id')
+    expect(models.download).not.toHaveBeenCalled()
+
+    // fire-and-forget：下载尚未结束，invoke 立即 resolve
+    await expect(ipc.invoke(IPC.modelsDownload, { id: 'whisper-base' })).resolves.toBeUndefined()
+    expect(models.download).toHaveBeenCalledWith('whisper-base', expect.any(Function))
+    expect(events[0]).toEqual({
+      channel: IPC.modelsProgress,
+      payload: { id: 'whisper-base', received: 5, total: 10 }
+    })
+
+    models.resolveDownload()
+    await flush()
+    expect(events.at(-1)).toEqual({
+      channel: IPC.modelsProgress,
+      payload: { id: 'whisper-base', received: 5, total: 10, done: true }
+    })
+  })
+
+  it('下载失败广播 done+error（不抛回 invoke）', async () => {
+    const ipc = fakeIpc()
+    const models = fakeModels()
+    const events: Array<{ channel: string; payload: unknown }> = []
+    bindModels(ipc, models, {
+      broadcast: (channel, payload) => events.push({ channel, payload })
+    })
+
+    await ipc.invoke(IPC.modelsDownload, { id: 'vits-en' })
+    models.rejectDownload(new Error('network down'))
+    await flush()
+    expect(events.at(-1)).toEqual({
+      channel: IPC.modelsProgress,
+      payload: { id: 'vits-en', received: 5, total: 10, done: true, error: 'network down' }
+    })
+  })
+
+  it('models:import 走打开对话框：取消返回 null，选中文件后 importLocal', async () => {
+    const ipc = fakeIpc()
+    const models = fakeModels()
+    const dialog = {
+      showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: ['D:/dl/model.onnx'] }))
+    }
+    bindModels(ipc, models, { dialog })
+
+    await expect(ipc.invoke(IPC.modelsImport, { id: 'bogus' })).rejects.toThrow(
+      'invalid model id'
+    )
+    expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+
+    await expect(ipc.invoke(IPC.modelsImport, { id: 'vits-zh' })).resolves.toBe(
+      'D:/dl/model.onnx'
+    )
+    expect(models.importLocal).toHaveBeenCalledWith('vits-zh', 'D:/dl/model.onnx')
+
+    dialog.showOpenDialog.mockImplementationOnce(async () => ({ canceled: true, filePaths: [] }))
+    await expect(ipc.invoke(IPC.modelsImport, { id: 'vits-zh' })).resolves.toBeNull()
+    expect(models.importLocal).toHaveBeenCalledTimes(1)
+  })
+
+  it('models:remove 校验 id 后删除', async () => {
+    const ipc = fakeIpc()
+    const models = fakeModels()
+    bindModels(ipc, models)
+
+    await expect(ipc.invoke(IPC.modelsRemove, { id: 'nope' })).rejects.toThrow('invalid model id')
+    await expect(ipc.invoke(IPC.modelsRemove, { id: 'vits-zh' })).resolves.toBeUndefined()
+    expect(models.remove).toHaveBeenCalledWith('vits-zh')
+  })
+})
+
+describe('bindAppPaths（Plan 4 T7 存储设置）', () => {
+  const paths: AppPaths = {
+    modelsDir: 'D:/aurora/models',
+    exportsDir: 'D:/aurora/exports',
+    userDataDir: 'D:/aurora/userData'
+  }
+
+  it('app:paths 返回三目录；app:openDir 仅放行已知目录并先建目录', async () => {
+    const ipc = fakeIpc()
+    const shell = { openPath: vi.fn(async () => '') }
+    const mkdir = vi.fn(async (_path: string) => undefined)
+    bindAppPaths(ipc, { paths, shell, mkdir })
+
+    expect(await ipc.invoke(IPC.appPaths)).toEqual(paths)
+
+    await expect(ipc.invoke(IPC.appOpenDir, paths.modelsDir)).resolves.toBeUndefined()
+    expect(mkdir).toHaveBeenCalledWith(paths.modelsDir)
+    expect(shell.openPath).toHaveBeenCalledWith(paths.modelsDir)
+
+    await expect(ipc.invoke(IPC.appOpenDir, 'C:/Windows')).rejects.toThrow('invalid dir')
+    await expect(ipc.invoke(IPC.appOpenDir, 42)).rejects.toThrow('invalid dir')
+    expect(shell.openPath).toHaveBeenCalledTimes(1)
   })
 })
 

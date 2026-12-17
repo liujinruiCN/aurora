@@ -4,7 +4,7 @@ import type { PracticeRecord, PracticeReportInput } from './practice'
 import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognition'
 import type { AppSettings, DeepPartial } from './settings'
 import type { MaterialCategory, LibrarySnapshot, MaterialEntry, RecordEntry } from './library'
-import type { ModelStatus } from './models'
+import type { ModelId, ModelProgressEvent, ModelStatus } from './models'
 import type { TranscriptDoc } from './transcript'
 import type { TtsSynthesizeInput, TtsSynthesizeResult } from './tts'
 import type { WeekSet } from './weekset'
@@ -38,6 +38,15 @@ export const IPC = {
   libraryRevealSource: 'library:revealSource',
   ttsSynthesize: 'tts:synthesize',
   modelsList: 'models:list',
+  /** 模型管理（Plan 4 T7）：下载启动（进度走 models:progress 广播）/ 本地导入 / 删除 */
+  modelsDownload: 'models:download',
+  modelsImport: 'models:import',
+  modelsRemove: 'models:remove',
+  /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
+  modelsProgress: 'models:progress',
+  /** 存储设置（Plan 4 T7）：三目录路径 / 在系统文件管理器中打开（白名单目录） */
+  appPaths: 'app:paths',
+  appOpenDir: 'app:openDir',
   /** 学习活动聚合视图（Plan 4 T1）：仪表盘/日历/星罐共用，服务内 2s 缓存 */
   activitySummary: 'activity:summary',
   /** 每周抽题（Plan 4 T2）：同周幂等读取 / 覆盖重抽 */
@@ -55,6 +64,13 @@ export interface AppInfo {
 }
 
 export type DialogKind = 'media' | 'transcript' | 'any'
+
+/** 存储设置展示的目录（app:paths） */
+export interface AppPaths {
+  modelsDir: string
+  exportsDir: string
+  userDataDir: string
+}
 
 export interface SaveDialogPayload {
   /** 建议文件名（含扩展名，作为对话框 defaultPath） */
@@ -77,6 +93,10 @@ export interface AuroraApi {
   }
   app: {
     info(): Promise<AppInfo>
+    /** 存储设置：模型/导出/用户数据目录（主进程实际路径） */
+    paths(): Promise<AppPaths>
+    /** 在系统文件管理器中打开已知目录（主进程白名单校验并确保目录存在） */
+    openDir(path: string): Promise<void>
     /** 订阅「打开媒体文件」广播（含 AURORA_OPEN_FILE 启动参数），返回退订函数 */
     onOpenFile(cb: (path: string) => void): () => void
   }
@@ -137,6 +157,14 @@ export interface AuroraApi {
   models: {
     /** 模型资产状态列表（present 用于识别页引擎可用性提示；下载/导入为设置页能力） */
     list(): Promise<ModelStatus[]>
+    /** 启动后台下载（立即返回；进度经 onProgress 事件流） */
+    download(id: ModelId): Promise<void>
+    /** 打开文件对话框导入本地模型；取消返回 null，成功返回所选路径 */
+    import(id: ModelId): Promise<string | null>
+    /** 删除已安装模型文件（不存在时同样成功） */
+    remove(id: ModelId): Promise<void>
+    /** 订阅下载进度广播（模型管理器进度条），返回退订函数 */
+    onProgress(cb: (event: ModelProgressEvent) => void): () => void
   }
   activity: {
     /** 学习活动聚合（日明细 + 总量 + 连续天数），由主进程现算并短缓存 */

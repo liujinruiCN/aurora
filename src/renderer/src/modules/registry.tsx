@@ -36,7 +36,7 @@ export const moduleRegistry: ModuleEntry[] = [
   },
   {
     manifest: { id: 'settings', order: 6, route: '/settings', icon: 'gear-six', titleKey: 'nav.settings' },
-    Page: placeholder
+    Page: lazy(async () => import('./settings/page'))
   }
 ]
 

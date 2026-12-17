@@ -5,10 +5,10 @@ import type {
   SaveDialogOptions,
   SaveDialogReturnValue
 } from 'electron'
-import type { AppInfo } from '@shared/ipc'
+import type { AppPaths, AppInfo } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
 import type { PracticeReportInput } from '@shared/practice'
-import type { ModelStatus } from '@shared/models'
+import type { ModelId, ModelProgressEvent, ModelStatus } from '@shared/models'
 import type { OutputFormat, RecognitionOptions } from '@shared/recognition'
 import { OUTPUT_FORMATS } from '@shared/recognition'
 import type { TranscriptDoc } from '@shared/transcript'
@@ -18,6 +18,7 @@ import { TTS_LANGUAGES } from '@shared/tts'
 import type { WeekSet } from '@shared/weekset'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
+import { MODEL_CATALOG, type DownloadProgress } from './services/models'
 import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
 import type { SettingsService } from './services/settings'
@@ -331,9 +332,112 @@ export interface ModelLister {
   list(): Promise<ModelStatus[]>
 }
 
-/** models:list —— 模型资产状态（识别页可用性提示；T7 引入） */
-export function bindModels(ipc: IpcHandleLike, models: ModelLister): void {
+/** 模型写操作（设置页模型管理器；可缺省，缺省时对应 IPC 拒绝） */
+export interface ModelsIpcActions {
+  download(id: ModelId, onProgress?: (p: DownloadProgress) => void): Promise<void>
+  importLocal(id: ModelId, filePath: string): Promise<void>
+  remove(id: ModelId): Promise<void>
+}
+
+export interface ModelsIpcDeps {
+  /** 主进程 → 所有窗口广播（BrowserWindow.getAllWindows()） */
+  broadcast?: (channel: string, payload: unknown) => void
+  /** models:import 的文件选择框 */
+  dialog?: DialogLike
+}
+
+const MODEL_FILE_FILTERS = [
+  { name: 'Model files', extensions: ['onnx', 'bin'] },
+  { name: 'All Files', extensions: ['*'] }
+]
+
+const MODEL_IDS = new Set<string>(MODEL_CATALOG.map((entry) => entry.id))
+
+/** 模型 id 严格校验：只放行 catalog 中的 id */
+function readModelId(payload: unknown): ModelId {
+  const id = ((payload ?? {}) as { id?: unknown }).id
+  if (typeof id !== 'string' || !MODEL_IDS.has(id)) throw new Error('invalid model id')
+  return id as ModelId
+}
+
+/**
+ * 模型资产 IPC（Plan 4 T7）：
+ * - `models:list` 状态快照（识别页/设置页共用）；
+ * - `models:download` fire-and-forget 启动，进度经 `models:progress` 广播
+ *   （`{id, received, total}`，结束时 `done:true`，失败附 `error`）；
+ * - `models:import` 打开文件框 → importLocal（取消返回 null）；
+ * - `models:remove` 删除已安装文件。
+ */
+export function bindModels(
+  ipc: IpcHandleLike,
+  models: ModelLister & Partial<ModelsIpcActions>,
+  deps: ModelsIpcDeps = {}
+): void {
   ipc.handle(IPC.modelsList, () => models.list())
+  ipc.handle(IPC.modelsDownload, (_event, payload) => {
+    const id = readModelId(payload)
+    const download = models.download
+    if (!download) throw new Error('model download unavailable')
+    const emit = (event: ModelProgressEvent): void => deps.broadcast?.(IPC.modelsProgress, event)
+    let last: DownloadProgress = { received: 0, total: null }
+    void download
+      .call(models, id, (progress) => {
+        last = progress
+        emit({ id, received: progress.received, total: progress.total })
+      })
+      .then(() => emit({ id, received: last.received, total: last.total, done: true }))
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err)
+        emit({ id, received: last.received, total: last.total, done: true, error: message })
+      })
+  })
+  ipc.handle(IPC.modelsImport, async (_event, payload) => {
+    const id = readModelId(payload)
+    const importLocal = models.importLocal
+    if (!importLocal || !deps.dialog) throw new Error('model import unavailable')
+    const result = await deps.dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: MODEL_FILE_FILTERS
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    const filePath = result.filePaths[0]
+    if (filePath === undefined) return null
+    await importLocal.call(models, id, filePath)
+    return filePath
+  })
+  ipc.handle(IPC.modelsRemove, async (_event, payload) => {
+    const id = readModelId(payload)
+    const remove = models.remove
+    if (!remove) throw new Error('model remove unavailable')
+    await remove.call(models, id)
+  })
+}
+
+/** 打开目录用 shell 最小结构（便于注入桩） */
+export interface ShellOpenPathLike {
+  openPath(path: string): Promise<string>
+}
+
+export interface AppPathsDeps {
+  paths: AppPaths
+  shell: ShellOpenPathLike
+  /** 打开前确保目录存在（默认由 main 注入 fs.mkdir recursive） */
+  mkdir?: (path: string) => Promise<void>
+}
+
+/**
+ * 存储设置 IPC（Plan 4 T7）：
+ * - `app:paths` 返回模型/导出/用户数据目录；
+ * - `app:openDir` 仅放行这三个已知目录（白名单，防任意路径打开），先建目录再 shell.openPath。
+ */
+export function bindAppPaths(ipc: IpcHandleLike, deps: AppPathsDeps): void {
+  const allowed = new Set<string>(Object.values(deps.paths))
+  ipc.handle(IPC.appPaths, () => deps.paths)
+  ipc.handle(IPC.appOpenDir, async (_event, path) => {
+    if (typeof path !== 'string' || !allowed.has(path)) throw new Error('invalid dir')
+    if (deps.mkdir) await deps.mkdir(path)
+    await deps.shell.openPath(path)
+  })
 }
 
 /** activity:summary —— 学习活动聚合视图（Plan 4 T1，服务内 2s 缓存） */

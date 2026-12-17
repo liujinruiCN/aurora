@@ -107,7 +107,7 @@ const enUS = {
       enginesLoading: 'Loading engines…',
       unavailable: 'unavailable',
       modelHint:
-        'Engine model is not ready — download or import it under Settings → Models (settings is a placeholder for now).',
+        'Engine model is not ready — download or import it under Settings → Models.',
       modelHintAction: 'Open settings',
       start: 'Start recognition',
       cancel: 'Cancel',
@@ -218,9 +218,43 @@ const enUS = {
     settings: {
       title: 'Settings',
       appearance: 'Appearance',
+      appearanceHint: 'Theme and interface language apply immediately.',
+      theme: 'Theme',
       language: 'Language',
       storage: 'Storage',
+      modelsDir: 'Models directory',
+      exportsDir: 'Exports directory',
+      userDataDir: 'User data directory',
+      openDir: 'Open folder',
+      openDirFailed: 'Could not open the folder: {{error}}',
       models: 'Models',
+      modelsHint:
+        'Local models for speech recognition and TTS synthesis — download them or import an existing file.',
+      modelsLoadFailed: 'Could not load models: {{error}}',
+      statusPresent: 'Installed',
+      statusMissing: 'Not installed',
+      kindWhisper: 'Speech recognition',
+      kindTts: 'Speech synthesis',
+      modelWhisperBase: 'Whisper base',
+      modelVitsZh: 'VITS Chinese voice',
+      modelVitsEn: 'VITS English voice',
+      download: 'Download',
+      downloading: 'Downloading {{percent}}%',
+      import: 'Import',
+      remove: 'Delete',
+      confirmRemove: 'Confirm',
+      cancelRemove: 'Cancel',
+      downloadDone: 'Model downloaded: {{name}}',
+      downloadFailed: 'Model download failed: {{error}}',
+      importDone: 'Model imported: {{name}}',
+      importFailed: 'Model import failed: {{error}}',
+      removeDone: 'Model removed: {{name}}',
+      removeFailed: 'Could not remove the model: {{error}}',
+      noteTitle: 'Notes',
+      noteTessdata:
+        'OCR language data lives in the tessdata/ subfolder of the models directory (official Tesseract data) and is not managed from this list.',
+      noteTts:
+        'TTS voice folders (tts-zh / tts-sherpa) are discovered by the sherpa engine per folder; the VITS ONNX entries above are optional single-file downloads.',
       logs: 'Logs'
     }
   }
