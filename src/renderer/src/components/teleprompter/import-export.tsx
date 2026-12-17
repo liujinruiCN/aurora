@@ -67,15 +67,18 @@ export function ImportExport(): React.JSX.Element {
   }
 
   const handleImport = async (): Promise<void> => {
+    let paths: string[]
     try {
-      const paths = await window.aurora.dialog.open('transcript')
-      const first = paths[0]
-      if (!first) return
-      await usePlayerStore.getState().openTranscript(first)
-      showToast(t('teleprompter.imported'))
+      paths = await window.aurora.dialog.open('transcript')
     } catch (err) {
       console.error('import failed', err)
+      return
     }
+    const first = paths[0]
+    if (!first) return
+    // 失败时不 toast：页面 error bar 已展示具体原因（store.openTranscript 写入 error）
+    const ok = await usePlayerStore.getState().openTranscript(first)
+    if (ok === true) showToast(t('teleprompter.imported'))
   }
 
   const handleExport = async (): Promise<void> => {

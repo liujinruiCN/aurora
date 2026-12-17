@@ -37,8 +37,8 @@ export interface PlayerState {
 
   /** 打开媒体：probe → peaks → createClock → 触发 load（不阻塞等待元数据） */
   openFile(path: string): Promise<void>
-  /** 导入转写：接受 TranscriptDoc，或按 .srt/.vtt/.json 后缀嗅探并解析文件路径 */
-  openTranscript(input: string | TranscriptDoc): Promise<void>
+  /** 导入转写：接受 TranscriptDoc，或按 .srt/.vtt/.json 后缀嗅探并解析文件路径；返回是否成功装载 */
+  openTranscript(input: string | TranscriptDoc): Promise<boolean>
   toggle(): Promise<void>
   seekBy(deltaSec: number): void
   seek(sec: number): void
@@ -164,7 +164,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       // 已有词的 segment 原样透传，json 保留原词，srt/vtt 获得按字符比例的伪词）。
       if (typeof input !== 'string') {
         set({ doc: interpolateWords(input), error: null, selectedWordIndex: null })
-        return
+        return true
       }
       const ext = input.toLowerCase().split('.').pop() ?? ''
       try {
@@ -172,8 +172,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         const parsed = ext === 'json' ? parseJson(text) : ext === 'vtt' ? parseVtt(text) : ext === 'srt' ? parseSrt(text) : null
         if (!parsed) throw new Error(`unsupported transcript format: ${ext || '(none)'}`)
         set({ doc: interpolateWords(parsed), error: null, selectedWordIndex: null })
+        return true
       } catch (err) {
         set({ error: errorMessage(err) })
+        return false
       }
     },
 
