@@ -1,28 +1,9 @@
 import { useTranslation } from 'react-i18next'
 import { NavLink } from 'react-router-dom'
-import {
-  CalendarDots,
-  ClockCounterClockwise,
-  GearSix,
-  House,
-  Presentation,
-  Toolbox,
-  Waveform
-} from '@phosphor-icons/react'
-import type { IconName } from '../modules/manifest'
+import { moduleIcons } from '../modules/icons'
 import { moduleRegistry } from '../modules/registry'
 import { Tip } from '../components/ui/tooltip'
 import { cn } from '../lib/cn'
-
-const icons: Record<IconName, typeof House> = {
-  house: House,
-  presentation: Presentation,
-  waveform: Waveform,
-  'clock-counter-clockwise': ClockCounterClockwise,
-  'calendar-dots': CalendarDots,
-  toolbox: Toolbox,
-  'gear-six': GearSix
-}
 
 export function Sidebar(): React.JSX.Element {
   const { t } = useTranslation()
@@ -34,7 +15,7 @@ export function Sidebar(): React.JSX.Element {
       {[...moduleRegistry]
         .sort((a, b) => a.manifest.order - b.manifest.order)
         .map(({ manifest }) => {
-          const Icon = icons[manifest.icon]
+          const Icon = moduleIcons[manifest.icon]
           return (
             <Tip key={manifest.id} label={t(manifest.titleKey)}>
               <NavLink
