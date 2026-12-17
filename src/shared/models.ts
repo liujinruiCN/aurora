@@ -4,10 +4,10 @@
  */
 
 /** 可管理模型 id（MODEL_CATALOG 键） */
-export type ModelId = 'whisper-base' | 'vits-zh' | 'vits-en'
+export type ModelId = 'whisper-base' | 'vits-zh' | 'vits-en' | 'sensevoice' | 'paraformer-zh'
 
 /** 模型用途分类 */
-export type ModelKind = 'whisper' | 'tts'
+export type ModelKind = 'whisper' | 'tts' | 'asr'
 
 /** 模型文件状态（list() 一项） */
 export interface ModelStatus {
@@ -29,15 +29,38 @@ export interface ModelStatus {
 export interface ModelCatalogMeta {
   id: ModelId
   kind: ModelKind
+  /** 单文件模型：落盘文件名；归档模型：目录内主文件（激活探测基准） */
   fileName: string
-  /** catalog 预期体积（字节）；缺失文件时 UI 用它展示「期望大小」 */
+  /** catalog 预期体积（字节）；归档模型为归档压缩包大小 */
   bytes: number
+  /**
+   * 目录型资产（多文件归档，如 ASR 模型）：解包落盘目录名（modelsDir 下）。
+   * 缺省 = 单文件平铺在 modelsDir。
+   */
+  dirName?: string
+  /** R4 可选模型：体积大、按需下载（UI 标注「可选」，不默认推荐） */
+  optional?: boolean
 }
 
 export const MODEL_CATALOG_META: readonly ModelCatalogMeta[] = [
   { id: 'whisper-base', kind: 'whisper', fileName: 'ggml-base.bin', bytes: 147951465 },
   { id: 'vits-zh', kind: 'tts', fileName: 'vits-zh-hf-fanchen-C.onnx', bytes: 121266652 },
-  { id: 'vits-en', kind: 'tts', fileName: 'en_US-lessac-medium.onnx', bytes: 63201425 }
+  { id: 'vits-en', kind: 'tts', fileName: 'en_US-lessac-medium.onnx', bytes: 63201425 },
+  {
+    id: 'sensevoice',
+    kind: 'asr',
+    fileName: 'model.int8.onnx',
+    bytes: 1047870769,
+    dirName: 'sensevoice'
+  },
+  {
+    id: 'paraformer-zh',
+    kind: 'asr',
+    fileName: 'model.int8.onnx',
+    bytes: 996591364,
+    dirName: 'paraformer-zh',
+    optional: true
+  }
 ]
 
 export function modelMetaOf(id: ModelId): ModelCatalogMeta | undefined {

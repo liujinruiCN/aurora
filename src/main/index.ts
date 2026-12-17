@@ -28,6 +28,7 @@ import { createMediaService } from './services/media'
 import { createModelManager } from './services/models'
 import { createPracticeService } from './services/practice'
 import { createOcrProvider } from './services/providers/ocr'
+import { createSherpaAsrProvider } from './services/providers/sherpa-asr'
 import { createTextProvider } from './services/providers/text'
 import { createSapiProvider } from './services/providers/tts-sapi'
 import { createSherpaProvider } from './services/providers/tts-sherpa'
@@ -150,6 +151,10 @@ if (!app.requestSingleInstanceLock()) {
           modelPath: join(modelsDir, 'ggml-base.bin'),
           tmpDir: join(cacheDir, 'whisper')
         }),
+        // sherpa 质量引擎（T8）：恒注册，supports() 以模型目录激活判定
+        // （*.onnx + tokens.txt）；缺失时 engines() 报 available:false + 原因。
+        sensevoice: createSherpaAsrProvider({ engineId: 'sensevoice', modelsDir }),
+        'paraformer-zh': createSherpaAsrProvider({ engineId: 'paraformer-zh', modelsDir }),
         text: createTextProvider(),
         ocr: createOcrProvider({ tessdataDir: join(modelsDir, 'tessdata') })
       },

@@ -286,6 +286,25 @@ describe('ParamsPanel', () => {
     expect(screen.getByTestId('engine-hint')).toHaveTextContent('模型管理')
     fireEvent.click(screen.getByTestId('engine-hint-settings'))
   })
+
+  it('选中 approxTimeline 引擎（sensevoice）→ 显示近似时间轴提示；切回即隐藏', () => {
+    act(() => {
+      useRecognizeStore.setState({
+        engines: [
+          { id: 'whisper-base', label: 'Whisper base', available: true },
+          { id: 'sensevoice', label: 'SenseVoice', available: true, approxTimeline: true }
+        ],
+        options: { ...DEFAULT_RECOGNITION_OPTIONS, engine: 'sensevoice' }
+      })
+    })
+    renderPanel()
+
+    expect(screen.getByTestId('approx-timeline-hint')).toHaveTextContent(
+      '近似时间轴（无词级时间戳）'
+    )
+    fireEvent.change(screen.getByTestId('engine-select'), { target: { value: 'whisper-base' } })
+    expect(screen.queryByTestId('approx-timeline-hint')).not.toBeInTheDocument()
+  })
 })
 
 describe('RecognizePage', () => {

@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -15,12 +16,16 @@ import { fileURLToPath } from 'node:url'
 
 // dev 模型下载器：落 resources/models/（gitignore，用户数据目录是生产路径，不在此范围）
 //
-// 注意：whisper/TTS 条目与 src/main/services/models.ts 的 MODEL_CATALOG 保持一致（有意的小重复；
-// 脚本是纯 node 独立运行，不 import TS）。修改时请同步两处。
+// 注意：whisper/TTS/ASR 条目与 src/main/services/models.ts 的 MODEL_CATALOG 保持一致
+// （有意的小重复；脚本是纯 node 独立运行，不 import TS）。修改时请同步两处。
 // OCR 语言包（ocr-lang-*）**仅**由本脚本管理：T5 OCR provider 直接读 <modelsDir>/tessdata，
 // 不经过 ModelManager（其 ModelId/ModelKind 未包含 tessdata 语言包）。
 // sha256 统一用 'bootstrap' 哨兵：首次成功下载/导入后学习实际 hash 并写入 .hashes.json，
 // 运行侧 createModelManager 以该学习值为后续校验依据。
+//
+// 多文件归档（archive）条目（Plan 4 T8 ASR）：下载 tar.bz2 → GNU tar `-xjf --strip-components=1`
+// 解包到 <modelsDir>/<subdir>/；激活判定 = 目录内存在 *.onnx 且存在 tokens.txt。
+// 归档解包后保留的 sha 学习值为归档本身的 hash（后续重下校验用）。
 
 const BOOTSTRAP_SHA256 = 'bootstrap'
 const HASH_CACHE_FILE = '.hashes.json'
@@ -83,6 +88,38 @@ const CATALOG = {
     ],
     sha256: BOOTSTRAP_SHA256,
     bytes: 2469156
+  },
+  // SenseVoice 多语言（zh/en/ja/ko/yue）质量 ASR（Plan 4 T8）。
+  // 归档含 model.onnx（fp32）+ model.int8.onnx + tokens.txt 等多文件，
+  // 解包到 resources/models/sensevoice/（strip 顶层长目录名）。
+  sensevoice: {
+    id: 'sensevoice',
+    kind: 'asr',
+    subdir: 'sensevoice',
+    archive: true,
+    fileName: 'model.int8.onnx',
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2'
+    ],
+    sha256: BOOTSTRAP_SHA256,
+    bytes: 1047870769
+  },
+  // paraformer-zh：R4 标为**可选**（归档约 950MB），默认不下载；
+  // 需要时显式 `node scripts/fetch-models.mjs paraformer-zh`。解包到 resources/models/paraformer-zh/。
+  'paraformer-zh': {
+    id: 'paraformer-zh',
+    kind: 'asr',
+    subdir: 'paraformer-zh',
+    archive: true,
+    optional: true,
+    fileName: 'model.int8.onnx',
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2'
+    ],
+    sha256: BOOTSTRAP_SHA256,
+    bytes: 996591364
   }
 }
 
@@ -113,6 +150,94 @@ function saveCache(cache) {
   writeFileSync(join(modelsDir, HASH_CACHE_FILE), `${JSON.stringify(cache, null, 2)}\n`, 'utf8')
 }
 
+/** ASR 目录激活判定：目录存在且含 *.onnx + tokens.txt（与 provider 口径一致） */
+function isAsrDirReady(dir) {
+  if (!existsSync(join(dir, 'tokens.txt'))) return false
+  try {
+    return readdirSync(dir).some((file) => file.toLowerCase().endsWith('.onnx'))
+  } catch {
+    return false
+  }
+}
+
+/** 多文件归档下载：tar.bz2 → -xjf --strip-components=1 解包 → 目录原子替换 */
+async function fetchArchive(entry, cache) {
+  const targetDir = join(modelsDir, entry.subdir)
+  if (isAsrDirReady(targetDir)) {
+    console.log(`${entry.id}: already present at ${targetDir}`)
+    return
+  }
+  const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
+  const partPath = `${archivePath}.part`
+  let actualSha
+  const reuse = existsSync(archivePath)
+  if (reuse) {
+    console.log('archive already present, hashing', archivePath)
+    actualSha = await hashFile(archivePath)
+  } else {
+    let downloaded = false
+    let lastError = null
+    for (const url of entry.urls) {
+      console.log('downloading', url)
+      try {
+        execFileSync('curl', ['-fL', '--retry', '2', '--max-time', '3600', '-o', partPath, url], {
+          stdio: 'inherit'
+        })
+        downloaded = true
+        break
+      } catch (err) {
+        lastError = err
+        console.warn('source failed, trying next:', url)
+        rmSync(partPath, { force: true })
+      }
+    }
+    if (!downloaded) {
+      console.error(`all sources failed for ${entry.id}:`, lastError?.message ?? 'unknown')
+      process.exit(1)
+    }
+    console.log('hashing', partPath)
+    actualSha = await hashFile(partPath)
+    const knownSha = entry.sha256 === BOOTSTRAP_SHA256 ? (cache[entry.id] ?? null) : entry.sha256
+    if (knownSha !== null && actualSha !== knownSha) {
+      rmSync(partPath, { force: true })
+      console.error(`sha256 mismatch for ${entry.id}: expected ${knownSha}, got ${actualSha}`)
+      process.exit(1)
+    }
+    renameSync(partPath, archivePath)
+  }
+  // 解包到 staging，校验后再原子替换目标目录（半途失败不污染已有资产）。
+  // Windows 下以 modelsDir 为 cwd + 相对路径：GNU tar 会把 `C:\...` 绝对路径
+  // 误判为远程主机（Cannot connect to C:）。
+  const stagingDir = join(modelsDir, `.staging-${entry.id}`)
+  rmSync(stagingDir, { recursive: true, force: true })
+  mkdirSync(stagingDir, { recursive: true })
+  console.log('extracting', archivePath, '->', stagingDir)
+  try {
+    execFileSync(
+      'tar',
+      ['-xjf', `${entry.id}.tar.bz2`, '-C', `.staging-${entry.id}`, '--strip-components=1'],
+      { cwd: modelsDir, stdio: 'inherit' }
+    )
+  } catch (err) {
+    console.error(`tar extraction failed for ${entry.id}:`, err?.message ?? 'unknown')
+    process.exit(1)
+  }
+  if (!isAsrDirReady(stagingDir)) {
+    console.error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
+    process.exit(1)
+  }
+  rmSync(targetDir, { recursive: true, force: true })
+  renameSync(stagingDir, targetDir)
+  rmSync(archivePath, { force: true })
+  if (entry.sha256 === BOOTSTRAP_SHA256 && cache[entry.id] !== actualSha) {
+    cache[entry.id] = actualSha
+    saveCache(cache)
+    console.log(`learned sha256 for ${entry.id} -> ${HASH_CACHE_FILE}`)
+  }
+  console.log(`${entry.id}: ${targetDir}`)
+  console.log(`  archive sha256=${actualSha} (archive removed after extraction)`)
+}
+
 const id = process.argv[2] ?? 'whisper-base'
 const entry = CATALOG[id]
 if (!entry) {
@@ -122,12 +247,21 @@ if (!entry) {
 }
 
 mkdirSync(modelsDir, { recursive: true })
+const cache = loadCache()
+
+if (entry.archive) {
+  if (entry.optional) {
+    console.log(`${entry.id}: optional model (R4), downloading because explicitly requested`)
+  }
+  await fetchArchive(entry, cache)
+  process.exit(0)
+}
+
 // OCR 语言包落在 <modelsDir>/tessdata/，其余模型平铺在 modelsDir
 const targetDir = entry.subdir ? join(modelsDir, entry.subdir) : modelsDir
 mkdirSync(targetDir, { recursive: true })
 const finalPath = join(targetDir, entry.fileName)
 const partPath = `${finalPath}.part`
-const cache = loadCache()
 
 let actualSha
 if (existsSync(finalPath)) {

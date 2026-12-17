@@ -4,8 +4,19 @@ import type { TranscriptDoc } from './transcript'
 /** 识别后端：auto 由服务层按输入类型选择具体后端 */
 export type RecognitionBackend = 'auto' | 'text' | 'stt' | 'ocr'
 
-/** 可用识别引擎（更多引擎在 Plan 4 追加） */
-export type EngineId = 'whisper-base' | 'whisper-small' | 'text' | 'ocr'
+/** 可用识别引擎（Plan 4 T8 追加 sherpa 质量引擎：sensevoice / paraformer-zh） */
+export type EngineId =
+  | 'whisper-base'
+  | 'whisper-small'
+  | 'sensevoice'
+  | 'paraformer-zh'
+  | 'text'
+  | 'ocr'
+
+/** STT 引擎判定：whisper 家族 + sherpa 质量引擎（RecognitionService 与渲染层同口径） */
+export function isSttEngine(engine: EngineId): boolean {
+  return engine.startsWith('whisper-') || engine === 'sensevoice' || engine === 'paraformer-zh'
+}
 
 /** 导出格式；UI 层的 'all' 展开为 OUTPUT_FORMATS 全集 */
 export type OutputFormat = 'txt' | 'md' | 'srt' | 'vtt' | 'json' | 'csv'
@@ -58,4 +69,9 @@ export interface EngineStatus {
   label: string
   available: boolean
   reason?: string
+  /**
+   * R2：引擎不提供词级时间戳（如 sherpa SenseVoice / Paraformer），
+   * 输出整段 0..duration、words=[]，由下游 interpolate 近似内插；UI 显示近似时间轴提示。
+   */
+  approxTimeline?: boolean
 }

@@ -353,6 +353,32 @@ describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () 
     },
     20000
   )
+
+  it(
+    'sherpa 质量引擎（sensevoice）走 stt 管线：引擎 id 透传 provider 与入库',
+    async () => {
+      const h = harness(base)
+      const sherpa = fakeProvider('sensevoice', 'Fake SenseVoice', async () => sttDoc)
+      sherpa.approxTimeline = true
+      const svc = h.create({ sensevoice: sherpa })
+      const { jobId } = await svc.enqueue({
+        path: sineWav,
+        options: recognitionOptions({ engine: 'sensevoice', language: 'zh' })
+      })
+      const done = await h.collector.until(
+        (event) => event.jobId === jobId && event.phase === 'done',
+        'sherpa done'
+      )
+      expect(sherpa.calls).toHaveLength(1)
+      expect(sherpa.calls[0]!.opts).toEqual({ language: 'zh', timestamps: true })
+      expect(done.record?.engine).toBe('sensevoice')
+      // engines() 把 provider 的 approxTimeline 标记并入状态
+      expect(svc.engines()).toEqual([
+        { id: 'sensevoice', label: 'Fake SenseVoice', available: true, approxTimeline: true }
+      ])
+    },
+    20000
+  )
 })
 
 // ---------------------------------------------------------------- queue semantics

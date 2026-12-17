@@ -26,6 +26,13 @@
   （可选 `lexicon.txt`）。模型目录就绪时 TTS 运行时自动选 sherpa，否则回退 Windows
   SAPI（System.Speech，无需模型）；详见 `src/main/services/tts.ts` 与
   `src/main/services/providers/tts-sherpa.ts` 的注释。
+- ASR 质量引擎（sherpa-onnx，Plan 4 T8）：
+  - SenseVoice：`node scripts/fetch-models.mjs sensevoice`（ghproxy 优先，归档 ~1GB，
+    含 fp32 + int8；GNU tar 解包剥离顶层目录到 `sensevoice/`）。
+  - Paraformer-zh（R4 可选，归档 ~950MB）：`node scripts/fetch-models.mjs paraformer-zh`
+    （默认不下载）。
+  - 目录内需包含 `*.onnx`（优先 `model.int8.onnx`）与 `tokens.txt` 才激活；详见
+    `src/main/services/providers/sherpa-asr.ts`。
 
 ## 重新获取
 

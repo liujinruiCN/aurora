@@ -1,9 +1,20 @@
 import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
-import { join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
+import { promisify } from 'node:util'
 import { MODEL_CATALOG_META, type ModelId, type ModelKind, type ModelStatus } from '@shared/models'
 
 export type { ModelId, ModelKind, ModelStatus } from '@shared/models'
@@ -19,6 +30,10 @@ export interface ModelEntry {
   /** 64 hex 或 BOOTSTRAP_SHA256 哨兵 */
   sha256: string
   bytes: number
+  /** 多文件归档模型：archive 为 tar.bz2，解包落盘目录名（modelsDir 下） */
+  dirName?: string
+  /** R4 可选模型（体积大，UI 标注「可选」） */
+  optional?: boolean
 }
 
 /** 下载源与校验（元数据 fileName/bytes 与渲染进程共享，见 MODEL_CATALOG_META） */
@@ -41,6 +56,22 @@ const CATALOG_SOURCES: Record<ModelId, { urls: string[]; sha256: string }> = {
     urls: [
       'https://hf-mirror.com/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx',
       'https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-medium/resolve/main/en_US-lessac-medium.onnx'
+    ],
+    sha256: BOOTSTRAP_SHA256
+  },
+  // Plan 4 T8：sherpa 质量 ASR（多文件 tar.bz2 归档，sha 学习值为**归档** hash）
+  sensevoice: {
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2'
+    ],
+    sha256: BOOTSTRAP_SHA256
+  },
+  // R4 可选：~950MB，按需下载
+  'paraformer-zh': {
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2'
     ],
     sha256: BOOTSTRAP_SHA256
   }
@@ -297,9 +328,80 @@ export function createModelManager(
     return entry
   }
 
+  /**
+   * 目录型资产激活判定（与 provider 口径一致）：目录含 tokens.txt 且至少一个 *.onnx。
+   * 返回目录内文件总大小（顶层文件，归档内 test_wavs 等子目录不计）。
+   */
+  async function dirModelState(dir: string): Promise<{ present: boolean; sizeBytes: number }> {
+    let entries: string[]
+    try {
+      entries = await readdir(dir)
+    } catch {
+      return { present: false, sizeBytes: 0 }
+    }
+    let hasOnnx = false
+    let sizeBytes = 0
+    for (const name of entries) {
+      const lower = name.toLowerCase()
+      if (lower.endsWith('.onnx')) hasOnnx = true
+      try {
+        const st = await stat(join(dir, name))
+        if (st.isFile()) sizeBytes += st.size
+      } catch {
+        // 竞态删除忽略
+      }
+    }
+    return { present: hasOnnx && entries.includes('tokens.txt'), sizeBytes }
+  }
+
+  /**
+   * tar.bz2 解包（GNU tar / bsdtar 均支持 -xjf --strip-components）。
+   * Windows 下以归档所在目录为 cwd + 相对路径调用：GNU tar 会把
+   * `C:\...` 形式的绝对路径误判为远程主机（Cannot connect to C:）。
+   */
+  async function extractArchive(archivePath: string, stagingDir: string): Promise<void> {
+    await mkdir(stagingDir, { recursive: true })
+    const cwd = dirname(archivePath)
+    try {
+      await promisify(execFile)(
+        'tar',
+        ['-xjf', basename(archivePath), '-C', relative(cwd, stagingDir), '--strip-components=1'],
+        { cwd }
+      )
+    } catch (err) {
+      const detail =
+        err !== null && typeof err === 'object' && 'stderr' in err
+          ? String((err as { stderr?: unknown }).stderr ?? '').trim().slice(-2000)
+          : err instanceof Error
+            ? err.message
+            : String(err)
+      throw new Error(`tar extraction failed: ${detail}`)
+    }
+  }
+
   async function list(): Promise<ModelStatus[]> {
     const out: ModelStatus[] = []
     for (const entry of catalog) {
+      if (entry.dirName !== undefined) {
+        const dir = join(modelsDir, entry.dirName)
+        const state = await dirModelState(dir)
+        let mtimeMs: number | null = null
+        try {
+          mtimeMs = (await stat(dir)).mtimeMs
+        } catch {
+          // 不存在
+        }
+        out.push({
+          id: entry.id,
+          kind: entry.kind,
+          fileName: entry.fileName,
+          path: dir,
+          present: state.present,
+          sizeBytes: state.present ? state.sizeBytes : null,
+          mtimeMs
+        })
+        continue
+      }
       const path = join(modelsDir, entry.fileName)
       let sizeBytes: number | null = null
       let mtimeMs: number | null = null
@@ -323,6 +425,49 @@ export function createModelManager(
     return out
   }
 
+  /**
+   * 归档下载落盘 + 解包：下载 .part → hash 校验/学习 → 重命名为
+   * `<modelsDir>/<id>.tar.bz2` → 解包 staging → 校验激活 → 原子替换目录 → 删除归档。
+   */
+  async function downloadArchive(
+    entry: ModelEntry,
+    cache: HashCache,
+    onProgress?: (p: DownloadProgress) => void
+  ): Promise<void> {
+    const dirName = entry.dirName as string
+    const targetDir = join(modelsDir, dirName)
+    if ((await dirModelState(targetDir)).present) return
+    const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
+    const partPath = `${archivePath}.part`
+    let lastError: Error | null = null
+    for (const url of entry.urls) {
+      try {
+        await downloadFromSource(url, partPath, entry.bytes, onProgress)
+        await finalizePart(modelsDir, entry, partPath, archivePath, cache)
+        lastError = null
+        break
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err))
+      }
+    }
+    if (lastError !== null) {
+      throw new Error(`all sources failed for ${entry.id}: ${lastError.message}`)
+    }
+    const stagingDir = join(modelsDir, `.staging-${entry.id}`)
+    await rm(stagingDir, { recursive: true, force: true })
+    try {
+      await extractArchive(archivePath, stagingDir)
+      if (!(await dirModelState(stagingDir)).present) {
+        throw new Error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
+      }
+      await rm(targetDir, { recursive: true, force: true })
+      await rename(stagingDir, targetDir)
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true })
+      await rm(archivePath, { force: true })
+    }
+  }
+
   async function download(
     id: ModelId,
     onProgress?: (p: DownloadProgress) => void
@@ -330,6 +475,10 @@ export function createModelManager(
     const entry = entryOf(id)
     await mkdir(modelsDir, { recursive: true })
     const cache = await loadHashCache(modelsDir)
+    if (entry.dirName !== undefined) {
+      await downloadArchive(entry, cache, onProgress)
+      return
+    }
     const finalPath = join(modelsDir, entry.fileName)
     const partPath = `${finalPath}.part`
 
@@ -364,6 +513,34 @@ export function createModelManager(
     const entry = entryOf(id)
     await mkdir(modelsDir, { recursive: true })
     const cache = await loadHashCache(modelsDir)
+    if (entry.dirName !== undefined) {
+      // 归档模型：导入的必须是 tar.bz2 归档，校验 hash 后解包
+      const dirName = entry.dirName
+      const targetDir = join(modelsDir, dirName)
+      const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
+      const archivePart = `${archivePath}.part`
+      await copyFile(filePath, archivePart)
+      try {
+        await finalizePart(modelsDir, entry, archivePart, archivePath, cache)
+        const stagingDir = join(modelsDir, `.staging-${entry.id}`)
+        await rm(stagingDir, { recursive: true, force: true })
+        try {
+          await extractArchive(archivePath, stagingDir)
+          if (!(await dirModelState(stagingDir)).present) {
+            throw new Error(`imported archive for ${entry.id} is missing *.onnx or tokens.txt`)
+          }
+          await rm(targetDir, { recursive: true, force: true })
+          await rename(stagingDir, targetDir)
+        } finally {
+          await rm(stagingDir, { recursive: true, force: true })
+          await rm(archivePath, { force: true })
+        }
+      } catch (err) {
+        await rm(archivePart, { force: true })
+        throw err
+      }
+      return
+    }
     const finalPath = join(modelsDir, entry.fileName)
     const partPath = `${finalPath}.part`
     await copyFile(filePath, partPath)
@@ -377,6 +554,12 @@ export function createModelManager(
 
   async function remove(id: ModelId): Promise<void> {
     const entry = entryOf(id)
+    if (entry.dirName !== undefined) {
+      await rm(join(modelsDir, entry.dirName), { recursive: true, force: true })
+      await rm(join(modelsDir, `${entry.id}.tar.bz2`), { force: true })
+      await rm(join(modelsDir, `${entry.id}.tar.bz2.part`), { force: true })
+      return
+    }
     await rm(join(modelsDir, entry.fileName), { force: true })
     await rm(join(modelsDir, `${entry.fileName}.part`), { force: true })
   }

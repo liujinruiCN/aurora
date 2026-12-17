@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -77,10 +78,16 @@ function sha256Hex(buf: Buffer): string {
 }
 
 describe('MODEL_CATALOG', () => {
-  it('包含三个模型且字段齐全、sha256 为 64 hex 或 bootstrap 哨兵', () => {
-    expect(MODEL_CATALOG.map((m) => m.id)).toEqual(['whisper-base', 'vits-zh', 'vits-en'])
+  it('包含五个模型且字段齐全、sha256 为 64 hex 或 bootstrap 哨兵', () => {
+    expect(MODEL_CATALOG.map((m) => m.id)).toEqual([
+      'whisper-base',
+      'vits-zh',
+      'vits-en',
+      'sensevoice',
+      'paraformer-zh'
+    ])
     for (const m of MODEL_CATALOG) {
-      expect(['whisper', 'tts']).toContain(m.kind)
+      expect(['whisper', 'tts', 'asr']).toContain(m.kind)
       expect(m.fileName.length).toBeGreaterThan(0)
       expect(m.fileName).not.toMatch(/[\\/]/)
       expect(m.urls.length).toBeGreaterThanOrEqual(1)
@@ -89,20 +96,28 @@ describe('MODEL_CATALOG', () => {
       expect(m.bytes).toBeGreaterThan(0)
     }
     expect(MODEL_CATALOG[0]?.fileName).toBe('ggml-base.bin')
+    // T8：ASR 为多文件归档（目录型资产）；paraformer-zh 标记 R4 可选
+    const asr = MODEL_CATALOG.filter((m) => m.kind === 'asr')
+    expect(asr.map((m) => m.dirName)).toEqual(['sensevoice', 'paraformer-zh'])
+    expect(MODEL_CATALOG.find((m) => m.id === 'paraformer-zh')?.optional).toBe(true)
+    expect(MODEL_CATALOG.find((m) => m.id === 'sensevoice')?.optional).toBeUndefined()
   })
 })
 
 describe('createModelManager.list', () => {
-  it('空目录返回 3 项 present:false 且 size/mtime 为空', async () => {
+  it('空目录返回 5 项 present:false 且 size/mtime 为空', async () => {
     const dir = await freshDir()
     const mm = createModelManager(dir)
     const list = await mm.list()
-    expect(list).toHaveLength(3)
+    expect(list).toHaveLength(5)
     for (const s of list) {
       expect(s.present).toBe(false)
       expect(s.sizeBytes).toBeNull()
       expect(s.mtimeMs).toBeNull()
-      expect(s.path).toBe(join(dir, s.fileName))
+      // 归档模型 path 是目录（dirName），单文件模型 path 是文件
+      const expectedPath =
+        s.id === 'sensevoice' || s.id === 'paraformer-zh' ? join(dir, s.id) : join(dir, s.fileName)
+      expect(s.path).toBe(expectedPath)
     }
     await rm(dir, { recursive: true, force: true })
   })
@@ -114,6 +129,23 @@ describe('createModelManager.list', () => {
     expect(s?.present).toBe(true)
     expect(s?.sizeBytes).toBe(3)
     expect(s?.mtimeMs).toEqual(expect.any(Number))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('归档模型按目录激活判定：*.onnx + tokens.txt 齐备才 present，size 为顶层文件总和', async () => {
+    const dir = await freshDir()
+    const sv = join(dir, 'sensevoice')
+    mkdirSync(sv, { recursive: true })
+    writeFileSync(join(sv, 'model.int8.onnx'), 'onnx-bytes')
+    writeFileSync(join(sv, 'tokens.txt'), 'tok')
+    writeFileSync(join(sv, 'README.md'), 'readme')
+    const list = await createModelManager(dir).list()
+    const status = list.find((s) => s.id === 'sensevoice')
+    expect(status).toMatchObject({ present: true, sizeBytes: 10 + 3 + 6, path: sv })
+    // 缺 tokens.txt → 未激活
+    await rm(join(dir, 'sensevoice', 'tokens.txt'))
+    const again = (await createModelManager(dir).list()).find((s) => s.id === 'sensevoice')
+    expect(again?.present).toBe(false)
     await rm(dir, { recursive: true, force: true })
   })
 })
@@ -132,7 +164,47 @@ describe('createModelManager.remove', () => {
     expect(existsSync(join(dir, 'ggml-base.bin'))).toBe(false)
     await rm(dir, { recursive: true, force: true })
   })
+
+  it('归档模型：删除目录与归档/残包残留', async () => {
+    const dir = await freshDir()
+    const sv = join(dir, 'sensevoice')
+    mkdirSync(sv, { recursive: true })
+    writeFileSync(join(sv, 'model.onnx'), 'x')
+    writeFileSync(join(sv, 'tokens.txt'), 't')
+    writeFileSync(join(dir, 'sensevoice.tar.bz2'), 'leftover')
+    writeFileSync(join(dir, 'sensevoice.tar.bz2.part'), 'partial')
+    await createModelManager(dir).remove('sensevoice')
+    expect(existsSync(sv)).toBe(false)
+    expect(existsSync(join(dir, 'sensevoice.tar.bz2'))).toBe(false)
+    expect(existsSync(join(dir, 'sensevoice.tar.bz2.part'))).toBe(false)
+    await rm(dir, { recursive: true, force: true })
+  })
 })
+
+/** 系统 tar 可用性（GNU tar / bsdtar 均支持 -cjf；CI 无 tar 时归档下载用例跳过） */
+const hasTar = (() => {
+  try {
+    execFileSync('tar', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+/** 构造 tar.bz2 夹具：parent/<topDir>/* → archive（顶层目录名用于验证 --strip-components） */
+async function buildTarFixture(): Promise<{ archive: Buffer; parent: string }> {
+  const parent = await freshDir()
+  const top = join(parent, 'sherpa-onnx-sense-voice-demo')
+  mkdirSync(top, { recursive: true })
+  writeFileSync(join(top, 'model.onnx'), 'onnx-model-bytes')
+  writeFileSync(join(top, 'tokens.txt'), 'tok')
+  const archivePath = join(parent, 'fixture.tar.bz2')
+  // Windows 下绝对路径含盘符，GNU tar 会误判为远程主机 → 以 parent 为 cwd + 相对文件名
+  execFileSync('tar', ['-cjf', 'fixture.tar.bz2', 'sherpa-onnx-sense-voice-demo'], {
+    cwd: parent
+  })
+  return { archive: await readFile(archivePath), parent }
+}
 
 describe('createModelManager.download', () => {
   it('bootstrap 哨兵：下载后学习实际 sha256 并落盘 .hashes.json，原子 rename', async () => {
@@ -274,6 +346,49 @@ describe('createModelManager.download', () => {
     expect(existsSync(`${file}.part`)).toBe(false)
     await rm(dir, { recursive: true, force: true })
   })
+
+  it.skipIf(!hasTar)(
+    '归档模型（dirName）：tar.bz2 下载 → strip 解包到目标目录、删除归档、学习 hash',
+    async () => {
+      const fixture = await buildTarFixture()
+      payload = fixture.archive
+      const dir = await freshDir()
+      const entry = testEntry({
+        id: 'sensevoice',
+        kind: 'asr',
+        fileName: 'model.onnx',
+        dirName: 'asr-fixture',
+        bytes: payload.length
+      })
+      const progress: number[] = []
+      await createModelManager(dir, { catalog: [entry] }).download('sensevoice', (p) =>
+        progress.push(p.received)
+      )
+
+      // --strip-components=1：顶层长目录名被剥离，文件直接落在 dirName 下
+      const target = join(dir, 'asr-fixture')
+      expect((await readFile(join(target, 'model.onnx'))).toString()).toBe('onnx-model-bytes')
+      expect(existsSync(join(target, 'tokens.txt'))).toBe(true)
+      expect(existsSync(join(target, 'sherpa-onnx-sense-voice-demo'))).toBe(false)
+      // 归档解包后删除；staging 清理；hash 学习值为归档 hash
+      expect(existsSync(join(dir, 'sensevoice.tar.bz2'))).toBe(false)
+      expect(existsSync(join(dir, '.staging-sensevoice'))).toBe(false)
+      const hashes = JSON.parse(await readFile(join(dir, '.hashes.json'), 'utf8')) as Record<
+        string,
+        string
+      >
+      expect(hashes['sensevoice']).toBe(sha256Hex(payload))
+      expect(progress.at(-1)).toBe(payload.length)
+
+      // 目录已激活 → 再次 download 为 no-op（不再走网络）
+      const seenBefore = servedRanges.length
+      await createModelManager(dir, { catalog: [entry] }).download('sensevoice')
+      expect(servedRanges.length).toBe(seenBefore)
+
+      await rm(dir, { recursive: true, force: true })
+      await rm(fixture.parent, { recursive: true, force: true })
+    }
+  )
 })
 
 describe('createModelManager.importLocal', () => {

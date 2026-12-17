@@ -41,6 +41,8 @@ export function ParamsPanel(): React.JSX.Element {
   const showEngineHint =
     selectedEngine !== undefined &&
     (!selectedEngine.available || selectedEngine.modelPresent === false)
+  // R2：sherpa 质量引擎无词级时间戳 → 选中时提示「近似时间轴」
+  const showApproxTimeline = selectedEngine?.approxTimeline === true
   // 至少一种输出格式 + 有文件 + 无运行中任务（含启动窗口）才可开始
   const canStart = file !== null && job === null && options.outputs.length > 0
   // 启动窗口：job 已建立但 jobId 未回，取消无从发起 → 按钮可见但禁用
@@ -80,6 +82,16 @@ export function ParamsPanel(): React.JSX.Element {
           ))}
         </select>
       </label>
+
+      {showApproxTimeline && (
+        <p
+          data-testid="approx-timeline-hint"
+          title={t('recognize.approxTimelineNote')}
+          className="rounded-[var(--radius-md)] border border-line bg-surface-2 px-3 py-2 text-[11px] leading-relaxed text-secondary"
+        >
+          {t('recognize.approxTimeline')}
+        </p>
+      )}
 
       {showEngineHint && selectedEngine && (
         <div

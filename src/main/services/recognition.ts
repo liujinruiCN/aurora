@@ -11,6 +11,7 @@ import type {
   RecognitionBackend,
   RecognitionOptions
 } from '@shared/recognition'
+import { isSttEngine } from '@shared/recognition'
 import type { ProviderInput, RecognitionProvider } from '@shared/providers'
 import type { SourceType } from '@shared/library'
 import type { TranscriptDoc } from '@shared/transcript'
@@ -246,7 +247,8 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
       providerId = 'ocr'
       kind = 'image'
     } else {
-      if (!engine.startsWith('whisper-')) throw new Error('engine cannot handle this input')
+      // STT：whisper 家族 + sherpa 质量引擎（T8）；provider 键与 EngineId 同名
+      if (!isSttEngine(engine)) throw new Error('engine cannot handle this input')
       providerId = engine
       kind = 'media'
     }
@@ -401,11 +403,12 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
     for (const provider of Object.values(deps.providers)) {
       if (!provider) continue
       const check = provider.supports(probeOptions(provider.id))
-      statuses.push(
-        check.ok
-          ? { id: provider.id, label: provider.label, available: true }
-          : { id: provider.id, label: provider.label, available: false, reason: check.reason }
-      )
+      const status: EngineStatus = check.ok
+        ? { id: provider.id, label: provider.label, available: true }
+        : { id: provider.id, label: provider.label, available: false, reason: check.reason }
+      // R2：sherpa 质量引擎无词级时间戳，UI 据此显示「近似时间轴」提示
+      if (provider.approxTimeline === true) status.approxTimeline = true
+      statuses.push(status)
     }
     return statuses
   }

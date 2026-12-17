@@ -347,7 +347,7 @@ export interface ModelsIpcDeps {
 }
 
 const MODEL_FILE_FILTERS = [
-  { name: 'Model files', extensions: ['onnx', 'bin'] },
+  { name: 'Model files', extensions: ['onnx', 'bin', 'bz2'] },
   { name: 'All Files', extensions: ['*'] }
 ]
 

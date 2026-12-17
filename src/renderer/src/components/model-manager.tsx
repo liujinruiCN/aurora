@@ -15,12 +15,15 @@ import { useToastStore } from '../state/toast'
 const NAME_KEYS: Record<ModelId, string> = {
   'whisper-base': 'settings.modelWhisperBase',
   'vits-zh': 'settings.modelVitsZh',
-  'vits-en': 'settings.modelVitsEn'
+  'vits-en': 'settings.modelVitsEn',
+  sensevoice: 'settings.modelSensevoice',
+  'paraformer-zh': 'settings.modelParaformerZh'
 }
 
 const KIND_KEYS: Record<ModelStatus['kind'], string> = {
   whisper: 'settings.kindWhisper',
-  tts: 'settings.kindTts'
+  tts: 'settings.kindTts',
+  asr: 'settings.kindAsr'
 }
 
 interface DownloadState {
@@ -185,6 +188,11 @@ export function ModelManager(): React.JSX.Element {
                     >
                       {item.present ? t('settings.statusPresent') : t('settings.statusMissing')}
                     </Badge>
+                    {meta?.optional === true && (
+                      <Badge data-testid={`model-optional-${item.id}`} tone="neutral">
+                        {t('settings.statusOptional')}
+                      </Badge>
+                    )}
                     <span className="text-[11px] text-faint">{item.fileName}</span>
                   </div>
                   <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-secondary">

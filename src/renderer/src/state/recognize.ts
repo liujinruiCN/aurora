@@ -129,8 +129,8 @@ export function baseNameOf(path: string): string {
 
 /** 文件种类 → 兼容引擎（首项为默认）；unknown 无限定 */
 const KIND_ENGINES: Record<Exclude<FileKind, 'unknown'>, readonly [EngineId, ...EngineId[]]> = {
-  audio: ['whisper-base', 'whisper-small'],
-  video: ['whisper-base', 'whisper-small'],
+  audio: ['whisper-base', 'whisper-small', 'sensevoice', 'paraformer-zh'],
+  video: ['whisper-base', 'whisper-small', 'sensevoice', 'paraformer-zh'],
   image: ['ocr'],
   text: ['text']
 }

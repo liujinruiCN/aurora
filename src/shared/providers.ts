@@ -19,10 +19,12 @@ export interface ProviderRecognizeOptions {
   timestamps?: boolean
 }
 
-/** 识别 provider（whisper / text / ocr …） */
+/** 识别 provider（whisper / text / ocr / sherpa-asr …） */
 export interface RecognitionProvider {
   id: EngineId
   label: string
+  /** 引擎不产生词级时间戳（整段输出，由 interpolate 近似内插；R2） */
+  approxTimeline?: boolean
   supports(opts: RecognitionOptions): SupportCheck
   recognize(
     input: ProviderInput,
