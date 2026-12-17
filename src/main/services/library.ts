@@ -175,26 +175,59 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
   const sha256 = deps.sha256 ?? nodeSha256
   const idGen = deps.idGen ?? defaultIdGen
   let cache: LibraryIndex | null = null
+  let loadPromise: Promise<LibraryIndex> | null = null
 
   /**
-   * 读索引：文件缺失或损坏回退空索引，且**不**立即改写文件——
-   * 损坏内容保留在磁盘上，直到下一次写入才被覆盖。
+   * 解析索引内容（单次磁盘读取）：
+   * - 文件缺失（ENOENT）→ 空索引；其余 fs 错误（EACCES/EBUSY/EIO/EMFILE…）上抛，
+   *   不静默清空缓存，让后续操作暴露真实 I/O 故障；
+   * - 内容损坏（JSON 解析失败或形状校验不符）→ 空索引，且**不**立即改写文件——
+   *   损坏内容保留在磁盘上，直到下一次写入才被覆盖。
    */
-  async function load(): Promise<LibraryIndex> {
-    if (cache) return cache
+  async function readIndex(): Promise<LibraryIndex> {
+    let raw: string
     try {
-      const parsed: unknown = JSON.parse(await readFile(indexFile, 'utf8'))
-      cache = isRecord(parsed) && Array.isArray(parsed['records']) && Array.isArray(parsed['materials'])
-        ? {
-            version: 1,
-            materials: parsed['materials'].filter(isMaterialEntry),
-            records: parsed['records'].filter(isRecordEntry)
-          }
-        : emptyIndex()
-    } catch {
-      cache = emptyIndex()
+      raw = await readFile(indexFile, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return emptyIndex()
+      throw err
     }
-    return cache
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return emptyIndex()
+    }
+    if (!isRecord(parsed) || !Array.isArray(parsed['records']) || !Array.isArray(parsed['materials'])) {
+      return emptyIndex()
+    }
+    return {
+      version: 1,
+      materials: parsed['materials'].filter(isMaterialEntry),
+      records: parsed['records'].filter(isRecordEntry)
+    }
+  }
+
+  /**
+   * 索引读取入口：冷启动并发调用共享同一个在途加载 Promise（只读一次盘），
+   * 加载失败时清除在途引用并上抛，后续调用可重试（已成功的缓存不被失败覆盖）。
+   */
+  function load(): Promise<LibraryIndex> {
+    if (cache) return Promise.resolve(cache)
+    if (!loadPromise) {
+      loadPromise = readIndex().then(
+        (index) => {
+          cache = index
+          loadPromise = null
+          return index
+        },
+        (err: unknown) => {
+          loadPromise = null
+          throw err
+        }
+      )
+    }
+    return loadPromise
   }
 
   /** 原子写索引：tmp + rename，成功后更新缓存 */
@@ -289,6 +322,8 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
 
   function setCategory(materialId: string, category: MaterialCategory): Promise<MaterialEntry> {
     return exclusive(async () => {
+      // 运行时枚举校验：IPC 边界可能传入类型系统之外的任意值
+      if (!CATEGORIES.includes(category)) throw new Error('invalid category')
       const index = await load()
       const material = index.materials.find((item) => item.id === materialId)
       if (!material) throw new Error(`unknown material: ${materialId}`)

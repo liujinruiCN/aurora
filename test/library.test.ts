@@ -1,9 +1,19 @@
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createLibraryService, type RegisterResultInput } from '../src/main/services/library'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  createLibraryService,
+  type MaterialCategory,
+  type RegisterResultInput
+} from '../src/main/services/library'
 import type { TranscriptDoc } from '../src/shared/transcript'
+
+// 透传真实实现，仅包装 readFile 以便统计索引读取次数（冷启动并发去重断言）
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, readFile: vi.fn(actual.readFile) }
+})
 
 let dir: string
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'aurora-library-')) })
@@ -118,6 +128,48 @@ describe('LibraryService', () => {
     await svc.registerResult(input())
     const raw = JSON.parse(await readFile(join(dir, 'records', 'index.json'), 'utf8'))
     expect(raw.records).toHaveLength(1)
+  })
+
+  it('index.json 不可读（目录）时 listRecords 拒绝，而非回退空索引', async () => {
+    // 目录在 Windows 上触发 EISDIR（非 ENOENT），属于必须上抛的 fs 错误
+    await mkdir(join(dir, 'records', 'index.json'), { recursive: true })
+    const svc = setup()
+    await expect(svc.listRecords()).rejects.toThrow()
+    // 失败的加载不缓存：后续调用重试并再次暴露同一 I/O 错误
+    await expect(svc.listMaterials()).rejects.toThrow()
+  })
+
+  it('冷启动并发共享单次索引加载，注册与列表结果一致', async () => {
+    const svc = setup()
+    const mockedReadFile = vi.mocked(readFile)
+    mockedReadFile.mockClear()
+    const [listed, materials, registered] = await Promise.all([
+      svc.listRecords(),
+      svc.listMaterials(),
+      svc.registerResult(input())
+    ])
+    const indexReads = mockedReadFile.mock.calls.filter(
+      ([path]) => String(path) === join(dir, 'records', 'index.json')
+    )
+    expect(indexReads).toHaveLength(1)
+    expect(listed).toEqual([])
+    expect(materials).toEqual([])
+    expect(registered.isNewMaterial).toBe(true)
+    // 并发注册后最终索引只有一个一致版本
+    expect((await svc.listRecords()).map((record) => record.id)).toEqual(['rec-1'])
+    const raw = JSON.parse(await readFile(join(dir, 'records', 'index.json'), 'utf8'))
+    expect(raw.records).toHaveLength(1)
+    expect(raw.materials).toHaveLength(1)
+  })
+
+  it('setCategory 拒绝非法分类枚举', async () => {
+    const svc = setup()
+    const { material } = await svc.registerResult(input())
+    await expect(
+      svc.setCategory(material.id, 'bogus' as MaterialCategory)
+    ).rejects.toThrow('invalid category')
+    // 非法值不落盘
+    expect((await svc.listMaterials())[0]!.category).toBe('other')
   })
 
   it('setCategory 写入材料并可被新实例读取', async () => {
