@@ -7,6 +7,10 @@ import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+if (!process.env.APPDATA) {
+  console.error('APPDATA not set (Windows-only probe)')
+  process.exit(2)
+}
 const root = process.cwd()
 const exe = join(root, 'release', 'win-unpacked', 'Aurora.exe')
 const modelsSeed = join(root, 'resources', 'models')
@@ -22,6 +26,12 @@ for (const name of ['tts-zh', 'sensevoice']) {
     cpSync(src, dst, { recursive: true })
   }
 }
+
+try {
+  await fetch(`http://127.0.0.1:${PORT}/json`)
+  console.error(`port busy: ${PORT}`)
+  process.exit(2)
+} catch {}
 
 const child = spawn(exe, [`--remote-debugging-port=${PORT}`], { stdio: 'ignore' })
 let ws

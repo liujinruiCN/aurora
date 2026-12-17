@@ -289,7 +289,7 @@ const enUS = {
       noteTessdata:
         'OCR language data lives in the tessdata/ subfolder of the models directory (official Tesseract data) and is not managed from this list.',
       noteTts:
-        'The MeloTTS zh+en voice pack extracts into the tts-zh/ folder and is discovered by the sherpa engine per folder; tts-sherpa/ is a manual fallback folder.',
+        'The MeloTTS zh+en voice pack extracts into tts-zh/ as a reserve; on desktop Electron (N-API limits) TTS always uses the system voice (SAPI), so the pack only takes effect on future non-Electron runtimes.',
       logs: 'Logs'
     }
   }

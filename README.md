@@ -26,7 +26,7 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 - `node scripts/fetch-models.mjs <id>` — 下载开发用模型到 `resources/models/`（打包版模型目录为 `userData/aurora/models`）。可用 id：
   - `whisper-base` — ggml-base.bin（约 148MB），whisper.cpp 默认识别模型。
   - `ocr-lang-eng` / `ocr-lang-chi_sim` — Tesseract tessdata_fast 语言包，落入 `tessdata/`。
-  - `tts-melo` — MeloTTS 中英双语语音包（`vits-melo-tts-zh_en` 归档约 159MB），解包到 `tts-zh/`（目录内需 `*.onnx` + `tokens.txt` 才激活）；激活后 sherpa TTS 同时服务 zh / en / auto，未激活时回退 Windows SAPI。
+  - `tts-melo` — MeloTTS 中英双语语音包（`vits-melo-tts-zh_en` 归档约 159MB），解包到 `tts-zh/`（目录内需 `*.onnx` + `tokens.txt` 才激活）；桌面 Electron 端因 N-API 限制固定使用 Windows SAPI（见已知限制 R8），该语音包保留给非 Electron 内核。
   - `sensevoice` — SenseVoice 多语言（zh/en/ja/ko/yue）质量 ASR，归档约 1GB，解包到 `sensevoice/`（需 `*.onnx` + `tokens.txt` 才算激活）。
   - `paraformer-zh` — 可选（归档约 950MB），默认不下载，需要时显式指定。
 - sha256 首次下载成功后学习并写入 `resources/models/.hashes.json`，后续下载按该值校验；OCR 语言包只由脚本管理，不出现在设置页模型列表。
@@ -72,7 +72,7 @@ resources/models/      # 开发用模型（fetch-models）：ggml-base.bin、tes
 - 未安装：可「下载」（主进程广播进度，结束 toast 提示）或从本地文件「导入」；
 - 已安装：可「删除」（行内二次确认，不弹系统框）。
 
-OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo` 归档条目管理（解包到 `tts-zh/`，`tts-sherpa/` 为手动备用目录），由 sherpa 引擎按目录探测加载（页面底部有脚注说明）。存储卡可查看并打开模型 / 导出 / 用户数据三个目录。
+OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo` 归档条目管理（解包到 `tts-zh/`，`tts-sherpa/` 为手动备用目录），作为未来内核的语音资源保留（桌面端固定系统语音，见已知限制）。存储卡可查看并打开模型 / 导出 / 用户数据三个目录。
 
 ## 已知限制
 

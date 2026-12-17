@@ -286,7 +286,7 @@ const zhCN = {
       noteTessdata:
         'OCR 语言包位于模型目录的 tessdata/ 子目录（Tesseract 官方数据），不在此列表管理。',
       noteTts:
-        'TTS 语音包（MeloTTS 中英）下载后解压到 tts-zh/ 目录，由 sherpa 引擎按目录探测加载；tts-sherpa/ 为手动备用目录。',
+        'TTS 语音包（MeloTTS 中英）解压到 tts-zh/ 目录备用；桌面 Electron 端受 N-API 限制固定使用系统语音（SAPI），该语音包仅在未来非 Electron 内核生效。',
       logs: '日志'
     }
   }

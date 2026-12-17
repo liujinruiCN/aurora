@@ -2,13 +2,13 @@
  * sherpa-onnx TTS worker（Plan 4 T6）：把原生 sherpa-onnx-node 的加载与推理移出主线程。
  *
  * 协议（对端实现见 tts-sherpa.ts）：
- *   主线程 → worker：{ type: 'init', modelDir } | { type: 'synth', id, text, speed }
- *   worker → 主线程：{ type: 'ready' } | { type: 'result', id, samples, sampleRate } | { type: 'error', id?, message }
+ *   主线程 → worker：{ type: 'init', modelDir } | { type: 'synth', id, text, speed, wavPath }
+ *   worker → 主线程：{ type: 'ready' } | { type: 'result', id, wavPath, durationMs } | { type: 'error', id?, message }
  *
  * - sherpa-onnx-node 仅在 worker 内 require（原生模块加载/推理不阻塞主进程）；
  * - OfflineTts 单例：首次 init 时按 modelDir 的 vits 配置构建并缓存；
  * - synth 请求串行排队（OfflineTts.generate 为同步 CPU 密集，串行天然避免并发）；
- * - result.samples 以 Float32Array Transferable 回传（零拷贝，主进程负责 WAV 落盘）。
+ * - WAV 编码与落盘均在 worker 内完成（Electron 禁止 TypedArray 跨界），主进程只收回路径与时长。
  */
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
