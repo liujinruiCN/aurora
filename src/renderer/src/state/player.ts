@@ -54,6 +54,8 @@ export interface PlayerState {
   attachTranscriptDoc(doc: TranscriptDoc): void
   flashPractice(): void
   clearPracticeFlash(): void
+  /** 写入/清除错误条文案（拖放无效路径等 UI 级错误） */
+  setError(message: string | null): void
   clearError(): void
   dispose(): void
 }
@@ -254,6 +256,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     clearPracticeFlash() {
       set({ practiceFlash: false })
+    },
+
+    setError(message) {
+      set({ error: message })
     },
 
     clearError() {

@@ -88,9 +88,12 @@ export function ImportExport(): React.JSX.Element {
     const defaultName = `${mediaPath ? stem(mediaPath) : 'transcript'}.${format}`
     try {
       const saved = await window.aurora.dialog.save({ defaultName, content })
+      // null = 用户取消，保持静默；成功才提示已导出
       if (saved) showToast(t('teleprompter.exportSaved'))
     } catch (err) {
+      // F4：写盘/对话框失败不再静默——复用同一 toast 区域提示失败
       console.error('export failed', err)
+      showToast(t('teleprompter.exportFailed'))
     }
   }
 

@@ -1,10 +1,31 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+/** 手动控制的 promise（F3 竞态测试用）。 */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 describe('usePlayerStore.openFile', () => {
+  let info: {
+    path: string
+    durationMs: number
+    hasAudio: boolean
+    hasVideo: boolean
+    audioCodec: string
+    container: string
+    sampleRate: number
+    bitDepth: number | null
+    engineHint: 'media'
+  }
+
   beforeEach(() => {
     vi.resetModules()
-    const info = { path: 'C:/x/a.mp3', durationMs: 2000, hasAudio: true, hasVideo: false, audioCodec: 'mp3', container: 'mp3', sampleRate: 44100, bitDepth: null, engineHint: 'media' }
+    info = { path: 'C:/x/a.mp3', durationMs: 2000, hasAudio: true, hasVideo: false, audioCodec: 'mp3', container: 'mp3', sampleRate: 44100, bitDepth: null, engineHint: 'media' }
     ;(globalThis as Record<string, unknown>)['window'] = {
       aurora: {
         media: {
@@ -35,6 +56,44 @@ describe('usePlayerStore.openFile', () => {
     await usePlayerStore.getState().openFile('C:/x/bad.mp3')
     expect(usePlayerStore.getState().error).toContain('boom')
     expect(usePlayerStore.getState().loading).toBe(false)
+  })
+
+  it('F3 并发 openFile：慢的旧 probe（A）最后返回时不覆盖新结果（B），error 为 null', async () => {
+    const { usePlayerStore } = await import('../src/renderer/src/state/player')
+    // jsdom 的 canPlayType 恒为 '' → 走 PCM 引擎；给全局 AudioContext / decode 兜底桩，
+    // 让 B 的 load 正常完成（只验证 openFile 竞态，不验证引擎失败路径）
+    ;(globalThis as Record<string, unknown>)['AudioContext'] = class {
+      sampleRate = 48000
+      currentTime = 0
+      destination = {}
+      createBuffer = (ch: number, len: number, rate: number) => ({
+        numberOfChannels: ch, length: len, sampleRate: rate, duration: len / rate, copyToChannel: () => {}
+      })
+      close = async () => {}
+    }
+    ;(window.aurora.media.decodePcm as ReturnType<typeof vi.fn>).mockResolvedValue({
+      sampleRate: 48000,
+      channels: 2,
+      data: new ArrayBuffer(8)
+    })
+    const infoA = { ...info, path: 'C:/x/a.mp3' }
+    const infoB = { ...info, path: 'C:/x/b.mp3' }
+    const pendingA = deferred<typeof infoA>()
+    const probe = window.aurora.media.probe as ReturnType<typeof vi.fn>
+    probe.mockReset()
+    probe.mockImplementationOnce(() => pendingA.promise) // call#1（A）延迟到测试末尾才 resolve
+    probe.mockResolvedValueOnce(infoB) // call#2（B）立即返回不同路径
+
+    const first = usePlayerStore.getState().openFile('C:/x/a.mp3')
+    const second = usePlayerStore.getState().openFile('C:/x/b.mp3')
+    await second
+    pendingA.resolve(infoA)
+    await first
+
+    const s = usePlayerStore.getState()
+    expect(s.info?.path).toBe('C:/x/b.mp3')
+    expect(s.media?.path).toBe('C:/x/b.mp3')
+    expect(s.error).toBeNull()
   })
 })
 

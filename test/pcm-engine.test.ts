@@ -145,4 +145,29 @@ describe('createPcmEngine (E2)', () => {
     engine.setVolume(0.3)
     expect(gains[0]!.gain.value).toBe(0.3)
   })
+  it('F3 并发 load：慢的旧解码（A）最后返回也不覆盖新 load（B），只有一个 buffer 提交', async () => {
+    const { ctx, buffers } = fakeCtx()
+    let resolveA!: (value: { sampleRate: number; channels: number; data: ArrayBuffer }) => void
+    const pendingA = new Promise<{ sampleRate: number; channels: number; data: ArrayBuffer }>(
+      (res) => {
+        resolveA = res
+      }
+    )
+    // createBuffer 以 length / sampleRate 计算 duration：A=8000 帧 @1000Hz → 8s；B=5000 帧 → 5s
+    const pcmA = { sampleRate: 1000, channels: 2, data: new ArrayBuffer(8000 * 2 * 4) }
+    const pcmB = { sampleRate: 1000, channels: 2, data: new ArrayBuffer(5000 * 2 * 4) }
+    const loadDecode = vi.fn().mockImplementationOnce(() => pendingA).mockResolvedValueOnce(pcmB)
+    const engine = createPcmEngine({ audioContext: ctx, decode: loadDecode })
+
+    const loadA = engine.load({ path: 'C:/x/a.ape', url: '', info })
+    const loadB = engine.load({ path: 'C:/x/b.ape', url: '', info })
+    await loadB
+    expect(buffers).toHaveLength(1)
+    expect(engine.getDuration()).toBeCloseTo(5)
+
+    resolveA(pcmA)
+    await expect(loadA).resolves.toBeUndefined() // 被取代的 load 静默结束
+    expect(buffers).toHaveLength(1) // 旧解码结果未提交
+    expect(engine.getDuration()).toBeCloseTo(5)
+  })
 })

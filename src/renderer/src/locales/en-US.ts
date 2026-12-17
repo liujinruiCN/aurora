@@ -75,6 +75,8 @@ const enUS = {
       exportVtt: 'VTT subtitles',
       exportJson: 'JSON document',
       exportSaved: 'Exported',
+      exportFailed: 'Export failed',
+      dropError: 'Could not read the dropped file path - use "Open media" instead',
       practiceDone: 'Practice complete +1',
       practiceHint: 'Listening 80% of the track marks it complete',
       wordEditor: {

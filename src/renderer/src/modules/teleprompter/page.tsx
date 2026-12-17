@@ -89,9 +89,19 @@ export default function TeleprompterPage(): React.JSX.Element {
   const handleDrop = (e: DragEvent<HTMLDivElement>): void => {
     e.preventDefault()
     setDragOver(false)
-    const file = e.dataTransfer.files[0] as (File & { path?: string }) | undefined
-    const path = file?.path
-    if (!path) return
+    const file = e.dataTransfer.files[0]
+    if (!file) return
+    // F1：Electron 32 起 File.path 被移除；经 preload 的 webUtils.getPathForFile 取磁盘路径
+    let path = ''
+    try {
+      path = window.aurora.file.getPathForFile(file)
+    } catch {
+      path = ''
+    }
+    if (!path) {
+      usePlayerStore.getState().setError(t('teleprompter.dropError'))
+      return
+    }
     void usePlayerStore.getState().openFile(path)
   }
 

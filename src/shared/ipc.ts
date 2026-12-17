@@ -65,4 +65,12 @@ export interface AuroraApi {
     /** 上报一次练习（主进程持久化到 practice.json 并返回落库记录） */
     report(input: PracticeReportInput): Promise<PracticeRecord>
   }
+  file: {
+    /**
+     * 拖放文件在磁盘上的路径（webUtils.getPathForFile）。
+     * 合成 File（非磁盘来源）返回空串；非 File 对象可能抛错。
+     * 入参为 unknown：node tsconfig 无 DOM lib，渲染进程侧传 File。
+     */
+    getPathForFile(file: unknown): string
+  }
 }

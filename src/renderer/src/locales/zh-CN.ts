@@ -75,6 +75,8 @@ const zhCN = {
       exportVtt: 'VTT 字幕',
       exportJson: 'JSON 文档',
       exportSaved: '已导出',
+      exportFailed: '导出失败',
+      dropError: '无法读取拖入文件的路径，请改用「打开媒体」',
       practiceDone: '练习已完成 +1',
       practiceHint: '播放累计达到 80% 即记为完成',
       wordEditor: {
