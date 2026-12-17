@@ -65,7 +65,17 @@ const enUS = {
       emptyTitle: 'Open a media file to start shadowing',
       loadedHint: 'Import a transcript and karaoke lines will appear here',
       errorDismiss: 'Dismiss',
-      enginePcm: 'PCM engine: changing speed shifts pitch'
+      enginePcm: 'PCM engine: changing speed shifts pitch',
+      calibrate: 'Offset calibration',
+      calReset: 'Reset',
+      offsetHint: 'Nudge highlight timing in ms (positive = earlier)',
+      wordEditor: {
+        title: 'Edit word',
+        mergeNext: 'Merge next',
+        splitWord: 'Split',
+        applyEdit: 'Apply',
+        cancelEdit: 'Cancel'
+      }
     },
     settings: {
       title: 'Settings',

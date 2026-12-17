@@ -9,6 +9,7 @@ import { Transport } from '../../components/player/transport'
 import { Waveform } from '../../components/player/waveform'
 import { cn } from '../../lib/cn'
 import { DisplayBar } from '../../components/teleprompter/display-bar'
+import { CalibrationBar } from '../../components/teleprompter/calibration-bar'
 import { TeleprompterStage } from '../../components/teleprompter/stage'
 import { usePlayerStore } from '../../state/player'
 
@@ -134,6 +135,7 @@ export default function TeleprompterPage(): React.JSX.Element {
                 />
               </div>
               <DisplayBar />
+              <CalibrationBar offsetMs={player.offsetMs} onChange={player.setOffset} />
             </Card>
           )}
           <Card

@@ -14,6 +14,10 @@ export interface ScrollModeProps {
   scrollSpeed: number
   /** 滚轮/触摸手动接管时回调（可选）。 */
   onManualScroll?: () => void
+  /** 词编辑选中项（全局词索引）；仅暂停时由 Stage 写入。 */
+  selectedWordIndex?: number | null
+  /** 词点击回调（暂停时命中，播放中由 Stage 忽略）。 */
+  onWordClick?: (wordIndex: number) => void
 }
 
 /** 手动滚轮/触摸输入后暂停自动跟随的时长。 */
@@ -34,7 +38,9 @@ export function ScrollMode({
   fontSize,
   playing = false,
   scrollSpeed,
-  onManualScroll
+  onManualScroll,
+  selectedWordIndex = null,
+  onWordClick
 }: ScrollModeProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const getPositionRef = useRef(getPosition)
@@ -108,6 +114,8 @@ export function ScrollMode({
               wordIndices={wordIndices}
               activeWordIndex={active.wordIndex}
               activeWordProgress={active.wordProgress}
+              selectedWordIndex={selectedWordIndex}
+              onWordClick={onWordClick}
             />
           </p>
         ))}

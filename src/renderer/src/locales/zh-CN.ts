@@ -65,7 +65,17 @@ const zhCN = {
       emptyTitle: '打开一个媒体文件开始跟读',
       loadedHint: '导入字幕后这里会显示卡拉 OK 台词',
       errorDismiss: '关闭提示',
-      enginePcm: 'PCM 引擎：变速会改变音高'
+      enginePcm: 'PCM 引擎：变速会改变音高',
+      calibrate: '偏移校准',
+      calReset: '重置',
+      offsetHint: '高亮与音频不同步时微调毫秒（正数让高亮提前）',
+      wordEditor: {
+        title: '编辑词',
+        mergeNext: '合并下词',
+        splitWord: '拆分',
+        applyEdit: '应用',
+        cancelEdit: '取消'
+      }
     },
     settings: {
       title: '设置',

@@ -26,6 +26,8 @@ export interface PlayerState {
   scrollSpeed: number
   /** 专注模式：隐藏波形/控制栏/显示控制栏，Esc 退出。 */
   focusMode: boolean
+  /** 词编辑选中项（全局词索引，与舞台 data-wi 一致）；null = 未选中。 */
+  selectedWordIndex: number | null
   loading: boolean
   error: string | null
   engineNote: 'pcm-varispeed' | null
@@ -44,6 +46,8 @@ export interface PlayerState {
   setFontSize(fontSize: number): void
   setScrollSpeed(speed: number): void
   setFocusMode(focus: boolean): void
+  /** 选中/清空词编辑目标；null 关闭编辑器。 */
+  selectWord(wordIndex: number | null): void
   attachTranscriptDoc(doc: TranscriptDoc): void
   clearError(): void
   dispose(): void
@@ -79,6 +83,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     fontSize: 32,
     scrollSpeed: 1,
     focusMode: false,
+    selectedWordIndex: null,
     loading: false,
     error: null,
     engineNote: null,
@@ -150,7 +155,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     async openTranscript(input) {
       if (typeof input !== 'string') {
-        set({ doc: input, error: null })
+        set({ doc: input, error: null, selectedWordIndex: null })
         return
       }
       const ext = input.toLowerCase().split('.').pop() ?? ''
@@ -158,7 +163,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         const text = await window.aurora.transcript.read(input)
         const doc = ext === 'json' ? parseJson(text) : ext === 'vtt' ? parseVtt(text) : ext === 'srt' ? parseSrt(text) : null
         if (!doc) throw new Error(`unsupported transcript format: ${ext || '(none)'}`)
-        set({ doc, error: null })
+        set({ doc, error: null, selectedWordIndex: null })
       } catch (err) {
         set({ error: errorMessage(err) })
       }
@@ -224,8 +229,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       set({ focusMode: focus })
     },
 
+    selectWord(wordIndex) {
+      set({ selectedWordIndex: wordIndex })
+    },
+
     attachTranscriptDoc(doc) {
-      set({ doc })
+      // 换文档后旧索引失效，选中态一并清空（编辑器随之关闭）
+      set({ doc, selectedWordIndex: null })
     },
 
     clearError() {

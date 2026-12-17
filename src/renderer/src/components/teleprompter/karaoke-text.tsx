@@ -16,6 +16,10 @@ export interface KaraokeTextProps {
   mode?: DisplayMode
   /** 仅在播放时启动 rAF；暂停时按 getPosition() 渲染一次。 */
   playing?: boolean
+  /** 词编辑选中项（全局词索引）；仅暂停时由 Stage 写入。 */
+  selectedWordIndex?: number | null
+  /** 词点击回调（暂停时命中，播放中由 Stage 忽略）。 */
+  onWordClick?: (wordIndex: number) => void
 }
 
 const CLASS_PAST = 'text-secondary'
@@ -152,7 +156,14 @@ export interface KaraokeWordSpansProps {
   /** 渲染期活动词；-1 表示该段没有活动词。 */
   activeWordIndex: number
   activeWordProgress: number
+  /** 词编辑选中项（全局词索引）；选中词加高亮环（T11）。 */
+  selectedWordIndex?: number | null
+  /** 词点击回调；只有 karaoke / scroll 传入，line 模式不参与编辑。 */
+  onWordClick?: (wordIndex: number) => void
 }
+
+/** 选中词的视觉环（点击是否生效由 Stage 依播放态决定，这里只负责外观与回调）。 */
+const CLASS_SELECTED = 'rounded-sm outline outline-2 outline-accent'
 
 /**
  * 单段词 span 的共享渲染：`data-testid="karaoke-word"` + `data-wi` 为全局词索引。
@@ -162,22 +173,27 @@ export function KaraokeWordSpans({
   words,
   wordIndices,
   activeWordIndex,
-  activeWordProgress
+  activeWordProgress,
+  selectedWordIndex = null,
+  onWordClick
 }: KaraokeWordSpansProps): React.JSX.Element {
   return (
     <>
       {wordIndices.map((wordIndex) => {
         const word = words[wordIndex]!
         const text = word.text.trim()
+        const selected = wordIndex === selectedWordIndex
         return (
           <Fragment key={wordIndex}>
             <span
               data-testid="karaoke-word"
               data-wi={wordIndex}
-              className={wordClass(wordIndex, activeWordIndex)}
+              data-selected={selected ? 'true' : undefined}
+              className={`${wordClass(wordIndex, activeWordIndex)}${onWordClick ? ' cursor-pointer' : ''}${selected ? ` ${CLASS_SELECTED}` : ''}`}
               style={
                 wordIndex === activeWordIndex ? progressStyle(activeWordProgress) : undefined
               }
+              onClick={onWordClick ? () => onWordClick(wordIndex) : undefined}
             >
               {text}
             </span>
@@ -195,7 +211,9 @@ export function KaraokeText({
   getPosition,
   fontSize,
   mode = 'karaoke',
-  playing = false
+  playing = false,
+  selectedWordIndex = null,
+  onWordClick
 }: KaraokeTextProps): React.JSX.Element {
   void mode // line / scroll 已分流到独立组件，词级状态完全复用
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -234,6 +252,8 @@ export function KaraokeText({
             wordIndices={wordIndices}
             activeWordIndex={active.wordIndex}
             activeWordProgress={active.wordProgress}
+            selectedWordIndex={selectedWordIndex}
+            onWordClick={onWordClick}
           />
         </p>
       ))}
