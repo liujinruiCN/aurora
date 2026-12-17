@@ -69,6 +69,9 @@ const api: AuroraApi = {
     updateTranscript: (recordId, doc) =>
       ipcRenderer.invoke(IPC.libraryUpdateTranscript, recordId, doc)
   },
+  tts: {
+    synthesize: (input) => ipcRenderer.invoke(IPC.ttsSynthesize, input)
+  },
   file: {
     // F1：Electron 32 起 File.path 被移除，改用 webUtils.getPathForFile（官方拖放模式）。
     // File 跨 contextBridge 以代理 DOM 对象传递；node tsconfig 无 DOM lib，故以 unknown 接收后透传。

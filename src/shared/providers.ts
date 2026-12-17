@@ -1,5 +1,5 @@
 import type { EngineId, RecognitionOptions } from './recognition'
-import type { TranscriptDoc, TranscriptWord } from './transcript'
+import type { TranscriptDoc } from './transcript'
 
 /** 识别输入：媒体文件 / 文本文件 / 图片 */
 export type ProviderInput = { kind: 'media' | 'text' | 'image'; path: string }
@@ -31,15 +31,23 @@ export interface RecognitionProvider {
   ): Promise<TranscriptDoc>
 }
 
-/** 合成结果：wav 路径、时长与词级时间轴（供提词器复用） */
+/** 合成请求选项（服务层指定目标 wav 路径，保证 cache 命名稳定） */
+export interface TtsSynthesizeOptions {
+  language: string
+  /** 目标 wav 绝对路径（provider 直接写该文件） */
+  wavPath: string
+  /** 保留字段：指定音色/说话人（当前 provider 未消费） */
+  voice?: string
+}
+
+/** 合成结果：wav 路径与时长（词级时间轴由 TTS 服务按文本占比统一生成） */
 export interface TtsResult {
   wavPath: string
   durationMs: number
-  words: TranscriptWord[]
 }
 
-/** 语音合成 provider */
+/** 语音合成 provider（sherpa 优先、SAPI 保底，Ruling Q17） */
 export interface TtsProvider {
   id: 'sherpa' | 'sapi'
-  synthesize(text: string, opts: { language: string; voice?: string }): Promise<TtsResult>
+  synthesize(text: string, opts: TtsSynthesizeOptions): Promise<TtsResult>
 }

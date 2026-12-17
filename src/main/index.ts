@@ -13,7 +13,8 @@ import {
   bindMedia,
   bindPractice,
   bindRecognition,
-  bindSettings
+  bindSettings,
+  bindTts
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createLibraryService } from './services/library'
@@ -21,9 +22,12 @@ import { createMediaService } from './services/media'
 import { createPracticeService } from './services/practice'
 import { createOcrProvider } from './services/providers/ocr'
 import { createTextProvider } from './services/providers/text'
+import { createSapiProvider } from './services/providers/tts-sapi'
+import { createSherpaProvider } from './services/providers/tts-sherpa'
 import { createWhisperProvider } from './services/providers/whisper-cli'
 import { createRecognitionService } from './services/recognition'
 import { createSettingsService } from './services/settings'
+import { createTtsService } from './services/tts'
 
 const MEDIA_SCHEME = 'aurora-media'
 
@@ -124,6 +128,19 @@ if (!app.requestSingleInstanceLock()) {
       }
     })
     bindRecognition(ipcMain, { service: recognition, dialog })
+    // TTS 合成闭环（Plan 3 T6）：sherpa 优先（模型目录就绪才激活）→ SAPI 保底；
+    // wav 落在 cache/tts/<sha256>.wav，合成后经 library 注册为 'tts' 材料。
+    const ffprobeBin = join(binsDir, 'ffprobe.exe')
+    bindTts(ipcMain, {
+      service: createTtsService({
+        modelsDir,
+        tmpDir: join(cacheDir, 'tts'),
+        ffprobeBin,
+        sapi: createSapiProvider({ ffprobeBin }),
+        sherpa: createSherpaProvider({ modelsDir, ffprobeBin })
+      }),
+      library
+    })
     // 自定义媒体协议：aurora-media://file/<encodeURIComponent(path)> → 本地文件。
     // 测试/热重启下可能已注册，守卫后静默跳过。
     try {

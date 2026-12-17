@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { bindLibraryUpdate, bindMedia, bindRecognition, bindSettings } from '../src/main/ipc'
+import { bindLibraryUpdate, bindMedia, bindRecognition, bindSettings, bindTts } from '../src/main/ipc'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
+import type { TtsService } from '../src/main/services/tts'
 import { IPC } from '../src/shared/ipc'
 import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
@@ -206,5 +207,110 @@ describe('bindLibraryUpdate', () => {
       ipc.invoke(IPC.libraryUpdateTranscript, 'rec-1', { version: 2, segments: [] })
     ).rejects.toThrow('invalid transcript json')
     expect(library.updateTranscript).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('bindTts', () => {
+  function fakeTtsService(durationMs = 1200) {
+    return {
+      pickProvider: vi.fn(() => ({ id: 'sapi' })),
+      synthesize: vi.fn(async (text: string, opts: { language: string }) => ({
+        wavPath: 'D:/cache/tts/deadbeef.wav',
+        durationMs,
+        doc: {
+          version: 1 as const,
+          language: opts.language,
+          segments: [{ text, start: 0, end: durationMs / 1000, words: [] }]
+        }
+      }))
+    }
+  }
+
+  function fakeLibrary() {
+    return {
+      registerResult: vi.fn(async (input: { doc: { segments: Array<{ text: string }> } }) => ({
+        record: { id: 'rec-1', title: input.doc.segments[0]?.text ?? '' },
+        material: { id: 'mat-1' },
+        isNewMaterial: true
+      }))
+    }
+  }
+
+  it('校验 text/language/titleHint 后合成、哈希并注册材料', async () => {
+    const ipc = fakeIpc()
+    const service = fakeTtsService()
+    const library = fakeLibrary()
+    const hashFile = vi.fn(async () => 'wav-sha256')
+    bindTts(ipc, {
+      service: service as unknown as TtsService,
+      library: library as unknown as LibraryService,
+      hashFile
+    })
+
+    const result = (await ipc.invoke(IPC.ttsSynthesize, {
+      text: 'Hello Aurora',
+      language: 'en',
+      titleHint: 'My title'
+    })) as { outputWavPath: string; isNewMaterial: boolean }
+
+    expect(service.synthesize).toHaveBeenCalledWith('Hello Aurora', { language: 'en' })
+    expect(hashFile).toHaveBeenCalledWith('D:/cache/tts/deadbeef.wav')
+    expect(library.registerResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: 'D:/cache/tts/deadbeef.wav',
+        sourceType: 'tts',
+        mediaHash: 'wav-sha256',
+        engine: 'text',
+        language: 'en',
+        durationMs: 1200,
+        titleHint: 'My title'
+      })
+    )
+    expect(result.outputWavPath).toBe('D:/cache/tts/deadbeef.wav')
+    expect(result.isNewMaterial).toBe(true)
+  })
+
+  it('titleHint 缺省时用文本首行作标题', async () => {
+    const ipc = fakeIpc()
+    const service = fakeTtsService()
+    const library = fakeLibrary()
+    bindTts(ipc, {
+      service: service as unknown as TtsService,
+      library: library as unknown as LibraryService,
+      hashFile: async () => 'h'
+    })
+    await ipc.invoke(IPC.ttsSynthesize, { text: '第一行标题\n正文内容', language: 'zh' })
+    expect(library.registerResult).toHaveBeenCalledWith(
+      expect.objectContaining({ titleHint: '第一行标题' })
+    )
+  })
+
+  it('非法 payload 拒绝且不触达服务', async () => {
+    const ipc = fakeIpc()
+    const service = fakeTtsService()
+    const library = fakeLibrary()
+    bindTts(ipc, {
+      service: service as unknown as TtsService,
+      library: library as unknown as LibraryService,
+      hashFile: async () => 'h'
+    })
+
+    await expect(ipc.invoke(IPC.ttsSynthesize, { text: '', language: 'en' })).rejects.toThrow(
+      'invalid tts text'
+    )
+    await expect(ipc.invoke(IPC.ttsSynthesize, { text: '   ', language: 'en' })).rejects.toThrow(
+      'invalid tts text'
+    )
+    await expect(
+      ipc.invoke(IPC.ttsSynthesize, { text: 'a'.repeat(20001), language: 'en' })
+    ).rejects.toThrow('invalid tts text')
+    await expect(ipc.invoke(IPC.ttsSynthesize, { text: 'hi', language: 'fr' })).rejects.toThrow(
+      'invalid tts language'
+    )
+    await expect(
+      ipc.invoke(IPC.ttsSynthesize, { text: 'hi', language: 'en', titleHint: 42 })
+    ).rejects.toThrow('invalid tts title')
+    await expect(ipc.invoke(IPC.ttsSynthesize, null)).rejects.toThrow('invalid tts text')
+    expect(service.synthesize).not.toHaveBeenCalled()
   })
 })

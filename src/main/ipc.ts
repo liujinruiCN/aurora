@@ -12,11 +12,13 @@ import type { OutputFormat, RecognitionOptions } from '@shared/recognition'
 import { OUTPUT_FORMATS } from '@shared/recognition'
 import type { TranscriptDoc } from '@shared/transcript'
 import { parseJson } from '@shared/transcript/parse-json'
+import { TTS_LANGUAGES } from '@shared/tts'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
 import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
 import type { SettingsService } from './services/settings'
+import { sha256File, type TtsService } from './services/tts'
 
 export type IpcHandleLike = {
   handle(channel: string, fn: (event: unknown, ...args: unknown[]) => unknown): void
@@ -237,5 +239,67 @@ export function bindLibraryUpdate(ipc: IpcHandleLike, library: LibraryService): 
     if (typeof text !== 'string') throw new Error('invalid transcript json')
     const parsed: TranscriptDoc = parseJson(text)
     return library.updateTranscript(recordId, parsed)
+  })
+}
+
+const TTS_MAX_TEXT_CHARS = 20000
+const TTS_TITLE_MAX_CHARS = 40
+
+/** 缺省标题：文本首行截断 40 字符；空行回退 'TTS' */
+function defaultTtsTitle(text: string): string {
+  const firstLine = (text.split(/\r?\n/, 1)[0] ?? '').trim()
+  const title = [...firstLine].slice(0, TTS_TITLE_MAX_CHARS).join('')
+  return title.length > 0 ? title : 'TTS'
+}
+
+export interface TtsIpcDeps {
+  service: TtsService
+  library: LibraryService
+  /** 测试注入：wav 流式哈希（默认 node:crypto sha256） */
+  hashFile?: (path: string) => Promise<string>
+}
+
+/**
+ * tts:synthesize（Plan 3 T6）：文本材料合成闭环——
+ * 校验 payload → provider 合成 wav → sha256(wav) 作为 mediaHash →
+ * 材料库注册（sourceType 'tts'，engine 'text'，文本指纹去重与识别结果同规则）。
+ * 返回注册结果 + 合成出的 wav 路径（提词器直接播放）。
+ */
+export function bindTts(ipc: IpcHandleLike, deps: TtsIpcDeps): void {
+  const hashFile = deps.hashFile ?? sha256File
+  ipc.handle(IPC.ttsSynthesize, async (_event, payload) => {
+    const raw = (payload ?? {}) as Partial<Record<'text' | 'language' | 'titleHint', unknown>>
+    const text = raw.text
+    if (
+      typeof text !== 'string' ||
+      text.trim().length === 0 ||
+      text.length > TTS_MAX_TEXT_CHARS
+    ) {
+      throw new Error('invalid tts text')
+    }
+    const language = raw.language
+    if (typeof language !== 'string' || !(TTS_LANGUAGES as readonly string[]).includes(language)) {
+      throw new Error('invalid tts language')
+    }
+    if (raw.titleHint !== undefined && typeof raw.titleHint !== 'string') {
+      throw new Error('invalid tts title')
+    }
+    const synth = await deps.service.synthesize(text, { language })
+    const mediaHash = await hashFile(synth.wavPath)
+    const titleHint =
+      typeof raw.titleHint === 'string' && raw.titleHint.trim().length > 0
+        ? raw.titleHint.trim()
+        : defaultTtsTitle(text)
+    const registered = await deps.library.registerResult({
+      sourcePath: synth.wavPath,
+      sourceType: 'tts',
+      mediaHash,
+      doc: synth.doc,
+      engine: 'text',
+      language,
+      durationMs: synth.durationMs,
+      titleHint
+    })
+    return { ...registered, outputWavPath: synth.wavPath }
   })
 }

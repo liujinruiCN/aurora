@@ -4,6 +4,7 @@ import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognitio
 import type { AppSettings, DeepPartial } from './settings'
 import type { RecordEntry } from './library'
 import type { TranscriptDoc } from './transcript'
+import type { TtsSynthesizeInput, TtsSynthesizeResult } from './tts'
 
 export const IPC = {
   settingsGet: 'settings:get',
@@ -23,7 +24,8 @@ export const IPC = {
   recognitionPickOutputDir: 'recognition:pickOutputDir',
   /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
   recognitionEvent: 'recognition:event',
-  libraryUpdateTranscript: 'library:updateTranscript'
+  libraryUpdateTranscript: 'library:updateTranscript',
+  ttsSynthesize: 'tts:synthesize'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -90,6 +92,10 @@ export interface AuroraApi {
   library: {
     /** 覆盖写转写正文并同步词数（结果面板段落编辑，Plan 3 T8） */
     updateTranscript(recordId: string, doc: TranscriptDoc): Promise<RecordEntry>
+  }
+  tts: {
+    /** 文本合成 wav 并注册为材料（sherpa 优先、SAPI 保底） */
+    synthesize(input: TtsSynthesizeInput): Promise<TtsSynthesizeResult>
   }
   file: {
     /**

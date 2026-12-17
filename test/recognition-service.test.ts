@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   EngineId,
   JobEvent,
@@ -290,8 +290,13 @@ describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () 
       expect(await h.library.getTranscript(done.record!.id)).toEqual(sttDoc)
       expect(await readFile(join(h.exportsDir, 'sine.txt'), 'utf8')).toBe('Sine wave.\n')
 
-      // 临时 wav 在 finally 中清理
-      await expect(access(wavPath)).rejects.toThrow()
+      // 临时 wav 在 finally 中清理（done 事件先于 finally 的异步 rm 广播，需轮询等待落盘删除）
+      await vi.waitFor(
+        async () => {
+          await expect(access(wavPath)).rejects.toThrow()
+        },
+        { timeout: 2000 }
+      )
     },
     20000
   )
