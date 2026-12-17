@@ -1,9 +1,9 @@
 import type { TranscriptDoc } from './transcript'
 
-/** 句末标点：命中即认为该段已完整，不再追加 */
+/** 句末标点：命中即认为该段已完整，不再追加（但首字母大写仍然生效） */
 const TERMINAL_PUNCTUATION = /[.!?。！？]/
-/** 用于判定「CJK 结尾」——CJK 句号补全角 。，拉丁结尾补半角 . */
-const CJK_TAIL = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u
+/** 用于判定「CJK 结尾」——CJK 补全角 。；拉丁、韩文（Hangul）等其它结尾补半角 . */
+const CJK_TAIL = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u
 
 /**
  * 指纹归一化：NFKC（全角→半角）→ 小写 → 去标点与空白。
@@ -16,8 +16,9 @@ export function normalizeForFingerprint(text: string): string {
 /**
  * 文本指纹：对归一化文本执行注入的 sha256，使浏览器与 Node 共用同一逻辑。
  * 返回注入函数的结果（十六进制摘要或测试桩）。
+ * 声明为 `async`：注入函数同步抛错时转为 rejected promise，调用方只需处理一种失败形态。
  */
-export function textFingerprint(text: string, sha256: (text: string) => Promise<string>): Promise<string> {
+export async function textFingerprint(text: string, sha256: (text: string) => Promise<string>): Promise<string> {
   return sha256(normalizeForFingerprint(text))
 }
 
@@ -37,46 +38,79 @@ export function markUncertain(doc: TranscriptDoc, threshold = 0.45): TranscriptD
   }
 }
 
-/** 把文本中第一个拉丁小写字母大写（前面可能是数字或 CJK） */
+/** 把文本中第一个拉丁字母大写（前面可能是数字或 CJK；该字母已是大写则原样返回） */
 function capitalizeFirstLatin(text: string): string {
-  const index = text.search(/[a-z]/)
+  const index = text.search(/[A-Za-z]/)
   if (index === -1) return text
-  return `${text.slice(0, index)}${text.charAt(index).toUpperCase()}${text.slice(index + 1)}`
+  const char = text.charAt(index)
+  const upper = char.toUpperCase()
+  return char === upper ? text : `${text.slice(0, index)}${upper}${text.slice(index + 1)}`
+}
+
+/** 段落文本的后处理结果，供 words 同步使用 */
+interface SegmentEdit {
+  /** 处理后的段文本 */
+  text: string
+  /** 是否追加了句末标点 */
+  appended: boolean
+  /** 是否因首字母大写而改动文本 */
+  capitalized: boolean
 }
 
 /**
- * 单段文本补句末标点：
- * - 已以 [.!?。！？] 结尾 → 原样返回（整段不动，含大小写）；
+ * 单段文本后处理（Ruling Q11：首字母大写始终生效，标点仅在缺失时补）：
  * - 空串/空白串 → 原样返回；
- * - 否则按末字符语言补 '.'（拉丁）或 '。'（CJK），capitalize 时再大写首个拉丁字母。
- * 补标点会丢弃段尾空白。
+ * - 始终大写首个拉丁字母（该字母已大写则不动）；
+ * - 已有句末标点 → 不追加标点、不丢弃段尾空白；
+ * - 否则按末字符语言补 '.'（拉丁/韩文）或 '。'（CJK），补标点会丢弃段尾空白。
  */
-function punctuateText(text: string, capitalize: boolean): string {
+function punctuateSegmentText(text: string): SegmentEdit {
   const head = text.trimEnd()
-  if (head.length === 0) return text
-  if (TERMINAL_PUNCTUATION.test(head.slice(-1))) return text
-  const body = capitalize ? capitalizeFirstLatin(head) : head
-  return `${body}${CJK_TAIL.test(body) ? '。' : '.'}`
+  if (head.length === 0) return { text, appended: false, capitalized: false }
+  if (TERMINAL_PUNCTUATION.test(head.slice(-1))) {
+    const capitalizedText = capitalizeFirstLatin(text)
+    return { text: capitalizedText, appended: false, capitalized: capitalizedText !== text }
+  }
+  const body = capitalizeFirstLatin(head)
+  return {
+    text: `${body}${CJK_TAIL.test(body) ? '。' : '.'}`,
+    appended: true,
+    capitalized: body !== head
+  }
+}
+
+/** 对单个词同步：大写首个拉丁字母 / 追加句末标点（不重构词） */
+function punctuateWordText(text: string, capitalize: boolean, appendPunctuation: boolean): string {
+  const capitalized = capitalize ? capitalizeFirstLatin(text) : text
+  if (!appendPunctuation) return capitalized
+  const head = capitalized.trimEnd()
+  if (head.length === 0 || TERMINAL_PUNCTUATION.test(head.slice(-1))) return capitalized
+  return `${head}${CJK_TAIL.test(head) ? '。' : '.'}`
 }
 
 /**
- * 基础标点后处理（Ruling：已有标点不动，CJK 不补空格）：
- * - 段文本：首字母大写 + 段尾补句号；已有句末标点的段整段不动。
- * - words 非空且段文本被改动时，仅对最后一个词同步句末标点（不重构 words，不额外大写词内字母）。
+ * 基础标点后处理（Ruling Q11：首字母大写始终生效，标点仅在缺失时补；CJK 不补空格）：
+ * - 段文本：始终大写首个拉丁字母；无句末标点时按末字符语言补 '。'/'.'。
+ * - words：大写改动段文本时同步首个受影响词；追加标点时同步最后一个词（不重构 words）。
  * 返回新文档，原文档不被修改。
  */
 export function applyBasicPunctuation(doc: TranscriptDoc): TranscriptDoc {
   return {
     ...doc,
     segments: doc.segments.map((segment) => {
-      const text = punctuateText(segment.text, true)
+      const edit = punctuateSegmentText(segment.text)
       const lastIndex = segment.words.length - 1
-      const words = segment.words.map((word, index) =>
-        index === lastIndex && text !== segment.text
-          ? { ...word, text: punctuateText(word.text, false) }
+      const firstAffectedIndex = edit.capitalized
+        ? segment.words.findIndex((word) => /[a-z]/.test(word.text))
+        : -1
+      const words = segment.words.map((word, index) => {
+        const capitalize = index === firstAffectedIndex
+        const appendPunctuation = edit.appended && index === lastIndex
+        return capitalize || appendPunctuation
+          ? { ...word, text: punctuateWordText(word.text, capitalize, appendPunctuation) }
           : { ...word }
-      )
-      return { ...segment, text, words }
+      })
+      return { ...segment, text: edit.text, words }
     })
   }
 }

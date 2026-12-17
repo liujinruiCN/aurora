@@ -62,6 +62,14 @@ describe('textFingerprint', () => {
       await textFingerprint('Hello, World!', stubSha)
     )
   })
+
+  it('注入的 hash 同步抛错 → 返回 rejected promise（不同步 throw）', async () => {
+    const throwingSha = (): Promise<string> => {
+      throw new Error('hash failed')
+    }
+    const pending = textFingerprint('hello', throwingSha)
+    await expect(pending).rejects.toThrow('hash failed')
+  })
 })
 
 describe('markUncertain', () => {
@@ -126,7 +134,7 @@ describe('applyBasicPunctuation', () => {
     expect(result.segments[0]!.text).toBe('Version 2 is ready.')
   })
 
-  it('已有句末标点的段整段不动（? ! . 。 ！ ？）', () => {
+  it('已有句末标点 → 不再追加标点，但首字母大写始终生效（? ! . 。 ！ ？）', () => {
     const input = doc(
       segment('what is this?'),
       segment('Done.'),
@@ -136,13 +144,23 @@ describe('applyBasicPunctuation', () => {
       segment('太好了！')
     )
     expect(applyBasicPunctuation(input).segments.map((s) => s.text)).toEqual([
-      'what is this?',
+      'What is this?',
       'Done.',
-      'wow!',
+      'Wow!',
       '结束。',
       '真的吗？',
       '太好了！'
     ])
+  })
+
+  it('Q11：无标点段大写并补点，有标点段只大写不补点', () => {
+    const result = applyBasicPunctuation(doc(segment('hello world'), segment('what is this?')))
+    expect(result.segments.map((s) => s.text)).toEqual(['Hello world.', 'What is this?'])
+  })
+
+  it('韩文（Hangul）结尾补半角句点，不被当作 CJK', () => {
+    const result = applyBasicPunctuation(doc(segment('안녕하세요')))
+    expect(result.segments[0]!.text).toBe('안녕하세요.')
   })
 
   it('中文段尾补全角句号（不补空格）', () => {
@@ -160,17 +178,18 @@ describe('applyBasicPunctuation', () => {
     expect(result.segments[0]!.text).toBe('中文 Says hello.')
   })
 
-  it('补标点时同步最后一个词的文本，不重构 words', () => {
+  it('补标点时同步最后一个词、大写时同步首个受影响词，不重构 words', () => {
     const input = doc(segment('hello world', [word('hello', 0), word('world', 0.5)]))
     const result = applyBasicPunctuation(input)
     expect(result.segments[0]!.text).toBe('Hello world.')
-    expect(result.segments[0]!.words.map((w) => w.text)).toEqual(['hello', 'world.'])
+    expect(result.segments[0]!.words.map((w) => w.text)).toEqual(['Hello', 'world.'])
   })
 
-  it('段已带句末标点时不同步改动 words', () => {
+  it('段已带句末标点时只大写首个受影响词，不追加标点', () => {
     const input = doc(segment('what is this?', [word('what', 0), word('this', 0.5)]))
     const result = applyBasicPunctuation(input)
-    expect(result.segments[0]!.words.map((w) => w.text)).toEqual(['what', 'this'])
+    expect(result.segments[0]!.text).toBe('What is this?')
+    expect(result.segments[0]!.words.map((w) => w.text)).toEqual(['What', 'this'])
   })
 
   it('空白段与空文本段不动', () => {
@@ -180,7 +199,7 @@ describe('applyBasicPunctuation', () => {
 
   it('多段各自独立处理', () => {
     const result = applyBasicPunctuation(doc(segment('first one'), segment('second one?'), segment('第三段')))
-    expect(result.segments.map((s) => s.text)).toEqual(['First one.', 'second one?', '第三段。'])
+    expect(result.segments.map((s) => s.text)).toEqual(['First one.', 'Second one?', '第三段。'])
   })
 
   it('幂等：再次应用不再变化', () => {
