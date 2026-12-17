@@ -31,7 +31,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* 极光背景：三层径向光带，低速漂移 */
+/* 极光背景：两层径向光带（aurora-3 为预留令牌），低速漂移 */
 .aurora-backdrop {
   position: fixed;
   inset: 0;
@@ -71,7 +71,7 @@ body {
 
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
-::selection { background: rgba(139, 92, 246, 0.4); }
+::selection { background: var(--selection); }
 
 @media (prefers-reduced-motion: reduce) {
   .aurora-backdrop::before,
@@ -81,5 +81,6 @@ body {
   * {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }

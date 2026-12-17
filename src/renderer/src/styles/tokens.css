@@ -12,6 +12,7 @@
   --accent: #8b5cf6;
   --accent-2: #6366f1;
   --accent-gradient: linear-gradient(135deg, #8b5cf6 0%, #6366f1 55%, #4f46e5 100%);
+  --selection: rgba(139, 92, 246, 0.4);
   --positive: #34d399;
   --warning: #fbbf24;
   --danger: #f87171;
@@ -27,6 +28,7 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-xl: 20px;
+  --glow-radius: 40px;
 }
 
 [data-theme='light'] {
@@ -42,6 +44,7 @@
   --accent: #7c3aed;
   --accent-2: #4f46e5;
   --accent-gradient: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%);
+  --selection: rgba(124, 58, 237, 0.22);
   --positive: #059669;
   --warning: #d97706;
   --danger: #dc2626;
