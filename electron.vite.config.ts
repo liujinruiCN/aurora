@@ -19,20 +19,29 @@ const prodCspPlugin = (): Plugin => ({
   }
 })
 
-// Plan 4 T6：sherpa TTS worker 以原始文件 emit 到 out/main/（主进程包旁边），
-// 让 `new URL('tts-sherpa-worker.mjs', import.meta.url)`（CJS 下由 rolldown
-// polyfill 为 __filename）在开发与构建产物中解析到同一位置。worker 不经打包，
-// 自身用 createRequire 从项目 node_modules 解析 sherpa-onnx-node。
+// Plan 4 T6 / Plan 5 T5：sherpa worker（TTS/ASR）与共享 wav 解析模块以原始文件
+// emit 到 out/main/（主进程包旁边），让同目录相对路径 / `import.meta.url`（CJS 下
+// 由 rolldown polyfill 为 __filename）在开发与构建产物中解析到同一位置。
+// worker 不经打包，自身用 createRequire 从项目 node_modules 解析 sherpa-onnx-node；
+// sherpa-asr-worker.mjs 相对 import ./wav16.mjs，故共享模块必须一并 emit。
+const SHERPA_WORKER_ASSETS = [
+  'tts-sherpa-worker.mjs',
+  'sherpa-asr-worker.mjs',
+  'wav16.mjs'
+] as const
+
 const sherpaWorkerPlugin = (): Plugin => {
-  const workerFile = resolve(__dirname, 'src/main/services/providers/tts-sherpa-worker.mjs')
+  const providersDir = resolve(__dirname, 'src/main/services/providers')
   return {
-    name: 'aurora-sherpa-tts-worker',
+    name: 'aurora-sherpa-workers',
     buildStart() {
-      this.emitFile({
-        type: 'asset',
-        fileName: 'tts-sherpa-worker.mjs',
-        source: readFileSync(workerFile)
-      })
+      for (const file of SHERPA_WORKER_ASSETS) {
+        this.emitFile({
+          type: 'asset',
+          fileName: file,
+          source: readFileSync(resolve(providersDir, file))
+        })
+      }
     }
   }
 }

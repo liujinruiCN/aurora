@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import type { EngineId, RecognitionOptions } from '@shared/recognition'
 import type {
   ProviderInput,
@@ -13,23 +13,43 @@ import type {
 import type { TranscriptDoc, TranscriptSegment } from '@shared/transcript'
 
 /**
- * sherpa-onnx 质量 ASR provider（Plan 4 T8：SenseVoice / Paraformer）。
+ * sherpa-onnx 质量 ASR provider —— worker 客户端（Plan 5 T5，阻断项 R7）。
  *
- * 契约：recognize 收到的 input 已是 RecognitionService 预处理后的 **16kHz 单声道 wav**
- * （ffmpeg `-ac 1 -ar 16000`）。本 provider 自行解析 RIFF（只接受 PCM 16-bit 单声道，
- * 其余格式以明确错误拒绝），转 Float32Array 后交给 OfflineRecognizer 整段解码。
+ * 原生模块 sherpa-onnx-node 的加载与推理全部在 `sherpa-asr-worker.mjs`
+ * （worker_threads）内完成，主进程只负责：懒启动 worker 一次、engine 配置
+ * （engine+modelDir+language）变更时换 worker、请求排队/超时、结果映射。
+ * 主线程**零**同步 decode、零 createRequire（grep 兜底：原生模块 require 仅存在于
+ * `sherpa-asr-worker.mjs` / `tts-sherpa-worker.mjs` 两个 worker 文件内）。
+ * 协议：
+ *   主线程 → worker：{ type: 'init', config: { engine, modelDir, language } }
+ *                    { type: 'recognize', id, wavPath }
+ *   worker → 主线程：{ type: 'ready' }
+ *                    { type: 'result', id, text, durationSec }
+ *                    { type: 'error', id?, message }
+ *
+ * 契约：recognize 收到的 input 已是 RecognitionService 预处理后的 **16kHz 单声道
+ * wav**（ffmpeg `-ac 1 -ar 16000`）。wav 读取/解析/解码均在 worker 内完成
+ * （解析器为共享模块 wav16.mjs）；主线程只传路径与拿回 { text, durationSec }。
  *
  * R2 裁定：sherpa 非流式识别不提供词级时间戳 → 单段结果 `{ text, start: 0,
- * end: duration, words: [] }`，由下游 interpolate 近似内插；provider 标记
+ * end: durationSec, words: [] }`，由下游 interpolate 近似内插；provider 标记
  * `approxTimeline: true`，UI 显示「近似时间轴（无词级时间戳）」。
  *
- * 线程模型：decode 为同步 CPU 调用（无流式 API），无法中途取消；abort 检查在
- * 解码前后各一次。推理耗时通常 < 音频时长（int8 模型），worker 线程化延后（与 T6
- * TTS worker 相同思路，如需再做）。
+ * 线程/生命周期语义（复用 TTS worker 模式，T6）：
+ * - 同一 engine 配置的连续识别复用同一 worker 单例（init 只发一次）；
+ * - 识别语言切换（sensevoice）导致 engine 配置变化 → 终止旧 worker、下一次调用
+ *   重新 init（worker 实例即一个配置）；
+ * - worker exit / init 失败 / 识别超时（默认 120s）→ 拒绝全部在途请求并 mark dead，
+ *   协议层故障统一抛 `sherpa-worker-failed: ...`；下一次调用尝试**一次**重启，
+ *   重启再失败即抛错（RecognitionService 将其作为 job error 事件上抛，不静默）；
+ * - 单次识别失败（带 id 的 error，如 wav 格式不符）→ 原样透传消息，worker 不终止。
  *
- * 原生模块加载：默认 createRequire(import.meta.url) 动态 require sherpa-onnx-node
- * （CJS 构建下 import.meta.url 由 rolldown polyfill 为 __filename，dev/vitest ESM 下
- * 指向本源文件，两种情况都能从项目 node_modules 解析）；测试注入 loadModule。
+ * worker 脚本路径（记录实际方案）：`import.meta.url` 在 vitest（ESM 直跑源码）下
+ * 指向本源文件，取同目录 worker 即可；electron-vite 主进程为 CJS 产物，rolldown
+ * 对非 ESM 输出把 `import.meta.url` polyfill 为 `pathToFileURL(__filename).href`
+ * （已核实 out/main/index.js），构建插件（electron.vite.config.ts）把 worker 与
+ * 共享 wav16.mjs 原样 emit 到 out/main/ 与 index.js 同目录，因此同一表达式在开发
+ * 与打包产物中都能解析到 worker。
  */
 
 export type SherpaAsrEngineId = 'sensevoice' | 'paraformer-zh'
@@ -43,13 +63,16 @@ export const SHERPA_ASR_MODEL_DIR_NAMES: Record<SherpaAsrEngineId, readonly stri
   'paraformer-zh': ['paraformer-zh', 'asr-paraformer-zh']
 }
 
+/** worker 失败错误前缀（协议层故障：init 失败 / 崩退 / 超时） */
+export const SHERPA_WORKER_FAILED = 'sherpa-worker-failed'
+
+/** worker 脚本文件名（与本文件同目录） */
+export const SHERPA_ASR_WORKER_FILE = 'sherpa-asr-worker.mjs'
+
 /** SenseVoice 支持的语言集合（其余值收敛到 auto）；paraformer-zh 仅中文，忽略 language */
 const SENSEVOICE_LANGUAGES = new Set(['auto', 'zh', 'en', 'ja', 'ko', 'yue'])
 
-const DEFAULT_SAMPLE_RATE = 16000
-const DEFAULT_FEATURE_DIM = 80
-/** wav 解析错误前缀（supports/recognize 之外的输入格式问题，便于测试与日志定位） */
-export const WAV_FORMAT_ERROR = 'sherpa asr wav'
+const DEFAULT_TIMEOUT_MS = 120_000
 
 export interface SherpaAsrModel {
   /** 模型目录（绝对路径） */
@@ -90,161 +113,259 @@ export function findAsrModel(modelsDir: string, engineId: SherpaAsrEngineId): Sh
   return null
 }
 
-/** 解析后的 16-bit PCM 单声道 wav */
-export interface ParsedWav {
-  sampleRate: number
-  samples: Float32Array
-  /** 时长（秒）= samples.length / sampleRate */
-  durationSeconds: number
-}
-
 /**
- * RIFF/WAVE 解析（只支持 PCM 16-bit 单声道）。
- * 逐 chunk 扫描（允许 LIST/fact 等附加块）；fmt/data 缺失或格式不符时抛带
- * `sherpa asr wav` 前缀的明确错误（立体声 / 浮点 wav 由上游 ffmpeg 保证不会出现，
- * 出现即视为契约破坏，报错而非静默降级）。
+ * worker_threads.Worker 的最小结构（测试注入 FakeWorker；不直接依赖 Worker 类型，
+ * 便于单测模拟 message/error/exit 事件）。
  */
-export function parseWav16Mono(buf: Buffer): ParsedWav {
-  if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
-    throw new Error(`${WAV_FORMAT_ERROR}: not a RIFF/WAVE file`)
-  }
-  let fmt: { audioFormat: number; channels: number; sampleRate: number; bitsPerSample: number } | null =
-    null
-  let data: Buffer | null = null
-  let offset = 12
-  // chunk 头 8 字节（id + u32le size），数据按 size 前进并按偶数对齐
-  while (offset + 8 <= buf.length) {
-    const id = buf.toString('ascii', offset, offset + 4)
-    const size = buf.readUInt32LE(offset + 4)
-    const body = offset + 8
-    if (id === 'fmt ') {
-      if (size < 16 || body + 16 > buf.length) throw new Error(`${WAV_FORMAT_ERROR}: truncated fmt chunk`)
-      fmt = {
-        audioFormat: buf.readUInt16LE(body),
-        channels: buf.readUInt16LE(body + 2),
-        sampleRate: buf.readUInt32LE(body + 4),
-        bitsPerSample: buf.readUInt16LE(body + 14)
-      }
-    } else if (id === 'data') {
-      const end = Math.min(body + size, buf.length)
-      data = buf.subarray(body, end)
-    }
-    offset = body + size + (size % 2)
-  }
-  if (fmt === null) throw new Error(`${WAV_FORMAT_ERROR}: missing fmt chunk`)
-  if (data === null) throw new Error(`${WAV_FORMAT_ERROR}: missing data chunk`)
-  if (fmt.channels !== 1) {
-    throw new Error(`${WAV_FORMAT_ERROR}: must be mono (got ${fmt.channels} channels)`)
-  }
-  if (fmt.audioFormat === 3) {
-    throw new Error(`${WAV_FORMAT_ERROR}: must be PCM 16-bit (got IEEE float)`)
-  }
-  if (fmt.audioFormat !== 1) {
-    throw new Error(`${WAV_FORMAT_ERROR}: must be PCM 16-bit (got format ${fmt.audioFormat})`)
-  }
-  if (fmt.bitsPerSample !== 16) {
-    throw new Error(`${WAV_FORMAT_ERROR}: must be PCM 16-bit (got ${fmt.bitsPerSample}-bit)`)
-  }
-  if (fmt.sampleRate <= 0) throw new Error(`${WAV_FORMAT_ERROR}: invalid sample rate`)
-  const count = Math.floor(data.length / 2)
-  const samples = new Float32Array(count)
-  for (let i = 0; i < count; i++) {
-    samples[i] = (data.readInt16LE(i * 2) ?? 0) / 32768
-  }
-  return { sampleRate: fmt.sampleRate, samples, durationSeconds: count / fmt.sampleRate }
+export interface SherpaAsrWorkerHandle {
+  on(event: string, listener: (...args: unknown[]) => void): unknown
+  postMessage(message: unknown): void
+  terminate(): unknown
 }
 
-/**
- * 构造 OfflineRecognizer config（sherpa-onnx-node JSDoc/示例口径）：
- * - senseVoice：{ model, language, useInverseTextNormalization: 1 } + tokens；
- * - paraformer：{ paraformer: { model } } + tokens（语言固定中文，忽略 language）。
- * featConfig 16kHz / 80 维 mel；单线程 CPU（UI 层单并发队列，无需多线程抢核）。
- */
-export function buildSherpaAsrConfig(opts: {
-  engineId: SherpaAsrEngineId
-  model: SherpaAsrModel
-  /** 请求语言（RecognitionOptions.language）；sensevoice 不支持时收敛 auto */
-  language: string
-  sampleRate?: number
-}): Record<string, unknown> {
-  const modelConfig: Record<string, unknown> =
-    opts.engineId === 'sensevoice'
-      ? {
-          senseVoice: {
-            model: opts.model.model,
-            language: SENSEVOICE_LANGUAGES.has(opts.language) ? opts.language : 'auto',
-            useInverseTextNormalization: 1
-          },
-          tokens: opts.model.tokens
-        }
-      : {
-          paraformer: { model: opts.model.model },
-          tokens: opts.model.tokens
-        }
-  return {
-    featConfig: { sampleRate: opts.sampleRate ?? DEFAULT_SAMPLE_RATE, featureDim: DEFAULT_FEATURE_DIM },
-    modelConfig: {
-      ...modelConfig,
-      numThreads: 1,
-      provider: 'cpu',
-      debug: 0
-    }
-  }
+export type SherpaAsrWorkerFactory = (workerPath: string) => SherpaAsrWorkerHandle
+
+/** 默认 worker 路径：与本文件同目录（见文件头「worker 脚本路径」注释） */
+export function defaultSherpaAsrWorkerPath(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), SHERPA_ASR_WORKER_FILE)
 }
 
-/** sherpa-onnx-node 的最小结构（测试注入 fake；不依赖包内 .d.ts，包未提供） */
-export interface SherpaOfflineStreamLike {
-  acceptWaveform(obj: { samples: Float32Array; sampleRate: number }): void
-}
-
-export interface SherpaOfflineRecognizerLike {
-  createStream(): SherpaOfflineStreamLike
-  decode(stream: SherpaOfflineStreamLike): void
-  getResult(stream: SherpaOfflineStreamLike): { text?: unknown; lang?: unknown }
-}
-
-export interface SherpaAsrModuleLike {
-  OfflineRecognizer: new (config: Record<string, unknown>) => SherpaOfflineRecognizerLike
-}
-
-/** 默认加载器：动态 require 原生模块（首次识别时才触发，避免启动期加载 .node） */
-function defaultLoadModule(): SherpaAsrModuleLike {
-  const require = createRequire(import.meta.url)
-  return require('sherpa-onnx-node') as SherpaAsrModuleLike
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
 export interface SherpaAsrProviderDeps {
   engineId: SherpaAsrEngineId
   /** 模型根目录（dev: resources/models；生产: userData/aurora/models） */
   modelsDir: string
-  /** 期望输入采样率（默认 16000；仅用于 featConfig，wav 实际采样率以解析结果为准） */
-  sampleRate?: number
-  /** 测试注入：加载 sherpa-onnx-node（默认 createRequire 动态 require） */
-  loadModule?: () => SherpaAsrModuleLike
+  /** 测试注入：worker 工厂（默认 new Worker(workerPath)） */
+  workerFactory?: SherpaAsrWorkerFactory
+  /** 测试注入：worker 脚本路径（默认与本文件同目录） */
+  workerPath?: string
+  /** 测试注入：init/单次识别超时（默认 120s） */
+  timeoutMs?: number
 }
 
+/** worker 实例对应的 engine 配置（config 变化即换 worker） */
+interface WorkerConfig {
+  engine: SherpaAsrEngineId
+  modelDir: string
+  language: string
+}
+
+function configKeyOf(config: WorkerConfig): string {
+  return `${config.engine}|${config.modelDir}|${config.language}`
+}
+
+interface RecognizeResult {
+  text: string
+  durationSec: number
+}
+
+interface PendingRequest {
+  resolve(result: RecognizeResult): void
+  reject(err: Error): void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface ReadyWaiter {
+  resolve(): void
+  reject(err: Error): void
+  timer: ReturnType<typeof setTimeout>
+}
+
+/**
+ * 创建 sherpa ASR provider：懒启动 worker 一次；识别串行（Promise 链）；
+ * 协议层故障统一抛 `sherpa-worker-failed: ...`（RecognitionService 事件错误）。
+ */
 export function createSherpaAsrProvider(deps: SherpaAsrProviderDeps): RecognitionProvider {
   const engineId = deps.engineId
-  const loadModule = deps.loadModule ?? defaultLoadModule
-  const sampleRate = deps.sampleRate ?? DEFAULT_SAMPLE_RATE
+  const workerPath = deps.workerPath ?? defaultSherpaAsrWorkerPath()
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const factory: SherpaAsrWorkerFactory =
+    deps.workerFactory ?? ((path) => new Worker(path) as unknown as SherpaAsrWorkerHandle)
   const label = engineId === 'sensevoice' ? 'SenseVoice' : 'Paraformer zh'
 
-  /** 识别器缓存：构造代价高（加载 onnx），按 模型目录+语言 复用；单并发队列下无竞态 */
-  let recognizer: SherpaOfflineRecognizerLike | null = null
-  let recognizerKey: string | null = null
+  /** 当前 worker（null = 未启动或已死亡；下次识别触发一次重启） */
+  let worker: SherpaAsrWorkerHandle | null = null
+  let ready = false
+  /** 当前 worker 的 engine 配置 key（null = 无活跃 worker） */
+  let activeKey: string | null = null
+  let nextId = 1
+  const pending = new Map<number, PendingRequest>()
+  let readyWaiter: ReadyWaiter | null = null
+  /** 串行链：所有识别（含 init/重启）排队执行，保证协议顺序与单例语义 */
+  let chain: Promise<unknown> = Promise.resolve()
 
-  function sensevoiceLanguageOf(language: string | undefined): string {
-    return language !== undefined && SENSEVOICE_LANGUAGES.has(language) ? language : 'auto'
+  function failPending(message: string): void {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(new Error(message))
+    }
+    pending.clear()
   }
 
-  function getRecognizer(model: SherpaAsrModel, language: string): SherpaOfflineRecognizerLike {
-    const key = `${engineId}|${model.dir}|${sensevoiceLanguageOf(language)}`
-    if (recognizer !== null && recognizerKey === key) return recognizer
-    const mod = loadModule()
-    const config = buildSherpaAsrConfig({ engineId, model, language, sampleRate })
-    recognizer = new mod.OfflineRecognizer(config)
-    recognizerKey = key
-    return recognizer
+  function failReadyWaiter(message: string): void {
+    const waiter = readyWaiter
+    readyWaiter = null
+    if (waiter !== null) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(message))
+    }
+  }
+
+  /** 标记 worker 不可用：终止、拒绝全部在途请求（一次失败即整体失效，R7） */
+  function killWorker(message: string): void {
+    const dying = worker
+    worker = null
+    ready = false
+    activeKey = null
+    failReadyWaiter(message)
+    failPending(message)
+    if (dying !== null) {
+      try {
+        dying.terminate()
+      } catch {
+        // worker 可能已退出；终止失败不影响故障标记
+      }
+    }
+  }
+
+  function onMessage(message: unknown): void {
+    if (message === null || typeof message !== 'object') return
+    const msg = message as {
+      type?: unknown
+      id?: unknown
+      message?: unknown
+      text?: unknown
+      durationSec?: unknown
+    }
+    if (msg.type === 'ready') {
+      ready = true
+      const waiter = readyWaiter
+      readyWaiter = null
+      if (waiter !== null) {
+        clearTimeout(waiter.timer)
+        waiter.resolve()
+      }
+      return
+    }
+    if (msg.type === 'result') {
+      const id = typeof msg.id === 'number' ? msg.id : -1
+      const entry = pending.get(id)
+      if (entry === undefined) return
+      pending.delete(id)
+      clearTimeout(entry.timer)
+      const text = typeof msg.text === 'string' ? msg.text.trim() : ''
+      const durationSec =
+        typeof msg.durationSec === 'number' && msg.durationSec >= 0 ? msg.durationSec : 0
+      entry.resolve({ text, durationSec })
+      return
+    }
+    if (msg.type === 'error') {
+      const detail =
+        typeof msg.message === 'string' && msg.message.length > 0
+          ? msg.message
+          : 'unknown worker error'
+      if (typeof msg.id === 'number') {
+        // 单次识别失败（如 wav 格式不符）：原样透传，worker 保持可用
+        const entry = pending.get(msg.id)
+        if (entry === undefined) return
+        pending.delete(msg.id)
+        clearTimeout(entry.timer)
+        entry.reject(new Error(detail))
+      } else {
+        // 无 id：init/加载失败（worker 消息已带 sherpa-worker-failed 前缀），整体不可用
+        killWorker(detail)
+      }
+    }
+  }
+
+  /** 启动 worker 并等待 ready（init 失败/超时/退出都会以 sherpa-worker-failed 拒绝） */
+  function spawnWorker(config: WorkerConfig): Promise<void> {
+    let spawned: SherpaAsrWorkerHandle
+    try {
+      spawned = factory(workerPath)
+    } catch (err) {
+      return Promise.reject(new Error(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`))
+    }
+    worker = spawned
+    ready = false
+    activeKey = configKeyOf(config)
+    // 迟到的消息（worker 已被换下/终止）一律忽略，避免旧 worker 复活状态
+    spawned.on('message', (message) => {
+      if (worker !== spawned) return
+      onMessage(message)
+    })
+    spawned.on('error', (err) => {
+      if (worker !== spawned) return
+      killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
+    })
+    spawned.on('exit', (code) => {
+      if (worker !== spawned) return
+      killWorker(
+        `${SHERPA_WORKER_FAILED}: worker exited (${typeof code === 'number' ? code : 'unknown'})`
+      )
+    })
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (readyWaiter === null) return
+        killWorker(`${SHERPA_WORKER_FAILED}: init timeout after ${timeoutMs}ms`)
+      }, timeoutMs)
+      readyWaiter = { resolve, reject, timer }
+      try {
+        spawned.postMessage({ type: 'init', config })
+      } catch (err) {
+        killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
+      }
+    })
+  }
+
+  /** 保证 worker 就绪：同配置复用；配置变化（如语言切换）换 worker；死亡后单次重启 */
+  function ensureWorker(config: WorkerConfig): Promise<void> {
+    const key = configKeyOf(config)
+    if (worker !== null && ready && activeKey === key) return Promise.resolve()
+    if (worker !== null) {
+      // engine 配置变化：旧 worker 的识别器不再匹配，换新实例（串行链上无在途请求）
+      killWorker(`${SHERPA_WORKER_FAILED}: engine config changed`)
+    }
+    return spawnWorker(config)
+  }
+
+  /** 单次识别请求（超时按 worker 故障处理：拒绝全部在途并终止） */
+  function requestRecognize(wavPath: string): Promise<RecognizeResult> {
+    const active = worker
+    if (active === null) {
+      return Promise.reject(new Error(`${SHERPA_WORKER_FAILED}: worker unavailable`))
+    }
+    const id = nextId++
+    return new Promise<RecognizeResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        killWorker(`${SHERPA_WORKER_FAILED}: timeout after ${timeoutMs}ms`)
+      }, timeoutMs)
+      pending.set(id, { resolve, reject, timer })
+      try {
+        active.postMessage({ type: 'recognize', id, wavPath })
+      } catch (err) {
+        killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
+      }
+    })
+  }
+
+  /** 串行执行（失败不中断后续任务），保证同一时刻至多一个在途识别 */
+  function runSerial<T>(job: () => Promise<T>): Promise<T> {
+    const run = chain.then(job, job)
+    chain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  /** sensevoice 语言收敛；paraformer 忽略 language（固定中文） */
+  function workerLanguageOf(language: string | undefined): string {
+    if (engineId !== 'sensevoice') return 'auto'
+    return language !== undefined && SENSEVOICE_LANGUAGES.has(language) ? language : 'auto'
   }
 
   return {
@@ -274,30 +395,26 @@ export function createSherpaAsrProvider(deps: SherpaAsrProviderDeps): Recognitio
       const model = findAsrModel(deps.modelsDir, engineId)
       if (model === null) throw new Error(`sherpa asr model not found (${engineId})`)
       if (ctx.signal.aborted) throw new Error('canceled')
+      const language = workerLanguageOf(opts?.language)
 
-      const wav = parseWav16Mono(await readFile(input.path))
-      if (ctx.signal.aborted) throw new Error('canceled')
-      if (wav.samples.length === 0) return { version: 1, segments: [] }
+      return runSerial(async () => {
+        if (ctx.signal.aborted) throw new Error('canceled')
+        // 惰性启动 / 崩溃后的一次重启 / 配置变化换 worker（失败即抛 sherpa-worker-failed）
+        await ensureWorker({ engine: engineId, modelDir: model.dir, language })
+        const result = await requestRecognize(input.path)
+        if (ctx.signal.aborted) throw new Error('canceled')
+        ctx.onProgress(1)
+        if (result.text.length === 0) return { version: 1, segments: [] }
 
-      const language = opts?.language !== undefined && opts.language.length > 0 ? opts.language : 'auto'
-      const active = getRecognizer(model, language)
-      const stream = active.createStream()
-      stream.acceptWaveform({ samples: wav.samples, sampleRate: wav.sampleRate })
-      active.decode(stream)
-      if (ctx.signal.aborted) throw new Error('canceled')
-      const result = active.getResult(stream)
-      const text = typeof result.text === 'string' ? result.text.trim() : ''
-      ctx.onProgress(1)
-      if (text.length === 0) return { version: 1, segments: [] }
-
-      // R2：无词级时间戳 → 整段 0..duration，words=[]（interpolate 兜底）
-      const segment: TranscriptSegment = {
-        text,
-        start: 0,
-        end: wav.durationSeconds,
-        words: []
-      }
-      return { version: 1, segments: [segment] }
+        // R2：无词级时间戳 → 整段 0..durationSec，words=[]（interpolate 兜底）
+        const segment: TranscriptSegment = {
+          text: result.text,
+          start: 0,
+          end: result.durationSec,
+          words: []
+        }
+        return { version: 1, segments: [segment] }
+      })
     }
   }
 }

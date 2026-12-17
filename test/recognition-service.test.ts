@@ -379,6 +379,28 @@ describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () 
     },
     20000
   )
+
+  it(
+    'sherpa worker 故障（sherpa-worker-failed）→ error 事件携带原始消息，不静默、不入库',
+    async () => {
+      const h = harness(base)
+      const broken = fakeProvider('sensevoice', 'Broken SenseVoice', async () => {
+        throw new Error('sherpa-worker-failed: worker exited (1)')
+      })
+      const svc = h.create({ sensevoice: broken })
+      const { jobId } = await svc.enqueue({
+        path: sineWav,
+        options: recognitionOptions({ engine: 'sensevoice', language: 'zh' })
+      })
+      const errorEvent = await h.collector.until(
+        (event) => event.jobId === jobId && event.phase === 'error',
+        'worker failed error'
+      )
+      expect(errorEvent.error).toBe('sherpa-worker-failed: worker exited (1)')
+      expect(await h.library.listRecords()).toHaveLength(0)
+    },
+    20000
+  )
 })
 
 // ---------------------------------------------------------------- queue semantics
