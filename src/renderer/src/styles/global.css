@@ -76,6 +76,8 @@ body {
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 8px; }
 ::selection { background: var(--selection); }
 
+/* 卡拉 OK 当前词：--p（0..1）由 rAF 逐帧写入活动词 span，实现横向填充进度 */
+.karaoke-active { background-image: linear-gradient(90deg, var(--accent) calc(var(--p, 0) * 100%), var(--text-faint) 0); -webkit-background-clip: text; background-clip: text; color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .aurora-backdrop::before,
   .aurora-backdrop::after {

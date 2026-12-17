@@ -8,6 +8,7 @@ import { Card } from '../../components/ui/card'
 import { Transport } from '../../components/player/transport'
 import { Waveform } from '../../components/player/waveform'
 import { cn } from '../../lib/cn'
+import { TeleprompterStage } from '../../components/teleprompter/stage'
 import { usePlayerStore } from '../../state/player'
 
 function baseName(path: string): string {
@@ -122,9 +123,9 @@ export default function TeleprompterPage(): React.JSX.Element {
           </Card>
           <Card
             data-testid="tp-stage"
-            className="flex min-h-[240px] flex-1 items-center justify-center border-dashed"
+            className="flex min-h-[240px] flex-1 overflow-hidden"
           >
-            <p className="text-sm text-secondary">{t('teleprompter.loadedHint')}</p>
+            <TeleprompterStage />
           </Card>
         </div>
       ) : (

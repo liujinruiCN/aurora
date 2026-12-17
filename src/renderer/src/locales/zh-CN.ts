@@ -57,7 +57,7 @@ const zhCN = {
       dropHint: '将音频或视频文件拖放到这里，或点击下方按钮选择',
       supportedFormats: '支持 MP3 / WAV / FLAC / OGG / M4A / AAC / MP4 / WebM / MOV',
       emptyTitle: '打开一个媒体文件开始跟读',
-      loadedHint: '导入字幕以开始跟读',
+      loadedHint: '导入字幕后这里会显示卡拉 OK 台词',
       errorDismiss: '关闭提示',
       enginePcm: 'PCM 引擎：变速会改变音高'
     },
