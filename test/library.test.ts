@@ -1,0 +1,178 @@
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createLibraryService, type RegisterResultInput } from '../src/main/services/library'
+import type { TranscriptDoc } from '../src/shared/transcript'
+
+let dir: string
+beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'aurora-library-')) })
+afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
+
+const docA: TranscriptDoc = {
+  version: 1,
+  language: 'en',
+  segments: [
+    {
+      text: 'Hello world.',
+      start: 0,
+      end: 1.5,
+      words: [
+        { text: 'Hello', start: 0, end: 0.8 },
+        { text: 'world.', start: 0.8, end: 1.5 }
+      ]
+    },
+    { text: 'Second line.', start: 1.5, end: 3, words: [] }
+  ]
+}
+
+/** 注入确定性依赖：指纹 = 归一化文本长度（同文同长 → 同指纹）；id 递增 rec-1/rec-2… */
+function setup(): ReturnType<typeof createLibraryService> {
+  let n = 0
+  return createLibraryService(dir, {
+    sha256: async (text) => `fp${text.length}`,
+    idGen: () => `rec-${++n}`
+  })
+}
+
+function input(overrides: Partial<RegisterResultInput> = {}): RegisterResultInput {
+  return {
+    sourcePath: join(dir, 'lesson.mp3'),
+    sourceType: 'audio',
+    mediaHash: 'media-hash-1',
+    doc: docA,
+    engine: 'whisper-base',
+    language: 'en',
+    durationMs: 3000,
+    titleHint: 'Lesson One',
+    ...overrides
+  }
+}
+
+describe('LibraryService', () => {
+  it('首次注册创建新材料并落盘记录', async () => {
+    const svc = setup()
+    const result = await svc.registerResult(input())
+    expect(result.isNewMaterial).toBe(true)
+    expect(result.record).toMatchObject({
+      id: 'rec-1',
+      materialId: result.record.fingerprint,
+      sourcePath: join(dir, 'lesson.mp3'),
+      sourceType: 'audio',
+      mediaHash: 'media-hash-1',
+      engine: 'whisper-base',
+      language: 'en',
+      durationMs: 3000,
+      transcriptId: 'rec-1',
+      status: 'ready',
+      title: 'Lesson One'
+    })
+    // words 2 个 + 无词段落回退按空白分词 2 个
+    expect(result.record.wordCount).toBe(4)
+    expect(result.material).toEqual({
+      id: result.record.fingerprint,
+      category: 'other',
+      title: 'Lesson One',
+      activeRecordId: 'rec-1'
+    })
+    expect(await svc.listMaterials()).toHaveLength(1)
+    expect(await svc.listRecords()).toHaveLength(1)
+    const raw = JSON.parse(await readFile(join(dir, 'records', 'index.json'), 'utf8'))
+    expect(raw.records).toHaveLength(1)
+    expect(raw.materials).toHaveLength(1)
+  })
+
+  it('转写文件落盘且 getTranscript 可回读；未知记录返回 null', async () => {
+    const svc = setup()
+    const { record } = await svc.registerResult(input())
+    await access(join(dir, 'records', 'transcripts', `${record.id}.json`))
+    expect(await svc.getTranscript(record.id)).toEqual(docA)
+    expect(await svc.getTranscript('missing')).toBeNull()
+  })
+
+  it('同文本二次注册复用材料：isNewMaterial=false、记录+1、active 指向新记录', async () => {
+    const svc = setup()
+    const first = await svc.registerResult(input())
+    const second = await svc.registerResult(
+      input({ sourcePath: join(dir, 'lesson-copy.mp3'), mediaHash: 'media-hash-2', titleHint: 'Lesson Copy' })
+    )
+    expect(second.isNewMaterial).toBe(false)
+    expect(second.record.id).toBe('rec-2')
+    expect(second.record.fingerprint).toBe(first.record.fingerprint)
+    expect(second.material.id).toBe(first.material.id)
+    // 去重沿用首次材料标题
+    expect(second.material.title).toBe('Lesson One')
+    expect(second.material.activeRecordId).toBe('rec-2')
+    expect(await svc.listRecords()).toHaveLength(2)
+    expect(await svc.listMaterials()).toHaveLength(1)
+  })
+
+  it('损坏 index 回退空且下次写入前不改写原文件', async () => {
+    await mkdir(join(dir, 'records'), { recursive: true })
+    const corrupt = '{not-json'
+    await writeFile(join(dir, 'records', 'index.json'), corrupt, 'utf8')
+    const svc = setup()
+    expect(await svc.listMaterials()).toEqual([])
+    expect(await svc.listRecords()).toEqual([])
+    expect(await readFile(join(dir, 'records', 'index.json'), 'utf8')).toBe(corrupt)
+    await svc.registerResult(input())
+    const raw = JSON.parse(await readFile(join(dir, 'records', 'index.json'), 'utf8'))
+    expect(raw.records).toHaveLength(1)
+  })
+
+  it('setCategory 写入材料并可被新实例读取', async () => {
+    const svc = setup()
+    const { material } = await svc.registerResult(input())
+    const updated = await svc.setCategory(material.id, 'lesson')
+    expect(updated.category).toBe('lesson')
+    const svc2 = createLibraryService(dir, { sha256: async (text) => `fp${text.length}` })
+    expect((await svc2.listMaterials())[0]!.category).toBe('lesson')
+    await expect(svc.setCategory('missing', 'pre')).rejects.toThrow()
+  })
+
+  it('relinkActive 把活动记录切回旧记录；未知记录报错', async () => {
+    const svc = setup()
+    const first = await svc.registerResult(input())
+    await svc.registerResult(input())
+    const relinked = await svc.relinkActive(first.material.id, 'rec-1')
+    expect(relinked.activeRecordId).toBe('rec-1')
+    await expect(svc.relinkActive(first.material.id, 'missing')).rejects.toThrow()
+  })
+
+  it('removeRecord 仅删索引并保留 transcripts，active 重指向剩余最新记录', async () => {
+    const svc = setup()
+    await svc.registerResult(input())
+    const second = await svc.registerResult(input())
+    await svc.removeRecord(second.record.id)
+    expect((await svc.listRecords()).map((r) => r.id)).toEqual(['rec-1'])
+    // transcripts 文件保留（Plan 4 清理策略）
+    await access(join(dir, 'records', 'transcripts', 'rec-2.json'))
+    expect((await svc.listMaterials())[0]!.activeRecordId).toBe('rec-1')
+    await svc.removeRecord('rec-1')
+    expect(await svc.listRecords()).toEqual([])
+  })
+
+  it('updateTranscript 覆盖转写并更新词数', async () => {
+    const svc = setup()
+    const { record } = await svc.registerResult(input())
+    const nextDoc: TranscriptDoc = {
+      version: 1,
+      segments: [
+        {
+          text: 'Only one segment.',
+          start: 0,
+          end: 2,
+          words: [
+            { text: 'Only', start: 0, end: 0.5 },
+            { text: 'one', start: 0.5, end: 1 },
+            { text: 'segment.', start: 1, end: 2 }
+          ]
+        }
+      ]
+    }
+    const updated = await svc.updateTranscript(record.id, nextDoc)
+    expect(updated.wordCount).toBe(3)
+    expect(await svc.getTranscript(record.id)).toEqual(nextDoc)
+    await expect(svc.updateTranscript('missing', nextDoc)).rejects.toThrow()
+  })
+})
