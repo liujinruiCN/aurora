@@ -5,6 +5,7 @@ import { Hero } from './components/hero'
 import { StatCard } from './components/stat-card'
 import { ModuleGrid } from './components/module-grid'
 import { RecentList } from './components/recent-list'
+import { MiniCalendar } from './components/mini-calendar'
 import { StarJar } from './components/star-jar'
 
 const snapshot = { total: 0, streak: 0, points: 0, recent: [] as unknown[] }
@@ -30,6 +31,7 @@ export default function DashboardPage(): React.JSX.Element {
       </div>
       <div className="flex flex-col gap-5">
         <RecentList items={snapshot.recent} />
+        <MiniCalendar />
         <StarJar points={snapshot.points} />
       </div>
     </div>
