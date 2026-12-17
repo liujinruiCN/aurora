@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { ArrowClockwise, ArrowRight, Trash } from '@phosphor-icons/react'
-import type { MaterialEntry, RecordEntry } from '@shared/library'
+import {
+  LESSON_CATEGORIES,
+  PRE_CATEGORIES,
+  normalizeCategory,
+  type MaterialEntry,
+  type RecordEntry
+} from '@shared/library'
 import { WEEKLY_LESSON_TARGET, type WeekSet } from '@shared/weekset'
 import { Badge } from '../../../components/ui/badge'
 import { Button } from '../../../components/ui/button'
@@ -16,11 +22,30 @@ import { usePlayerStore } from '../../../state/player'
  * - 2 课 + 1 pre 逐行可点：材料 activeRecordId → `library:getTranscript` →
  *   共享 handoff（媒体 auto，断链仅文稿）→ 跳提词器；正文/记录缺失内联报错；
  * - 材料 id 在库里找不到（已删除）→ 禁用行 + 提示重抽（不抛错）；
+ * - 存储集合完全悬空（所有已抽 id 都无对应材料）且 lesson/pre 抽题池非空 →
+ *   自动重抽一次（guard ref 防循环；失败保留原集合）；
  * - 缺口（lessons < 2 或 pre 缺失）→ 缺口行 + 「去记录页分类」跳转；
  * - 「重抽」两步内联确认 → `week:redraw` 覆盖并重渲染。
  */
 
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** 抽题池非空：存在参与抽题的 lesson-* / pre-* 材料（旧值经归一化） */
+function hasDrawablePools(materials: readonly MaterialEntry[]): boolean {
+  return materials.some((material) => {
+    const category = normalizeCategory(material.category)
+    return (
+      (LESSON_CATEGORIES as readonly string[]).includes(category) ||
+      (PRE_CATEGORIES as readonly string[]).includes(category)
+    )
+  })
+}
+
+/** 存储集合完全悬空：至少抽过 1 个 id，且全部 id 都无对应材料 */
+function isFullyMissing(set: WeekSet, materialIds: ReadonlySet<string>): boolean {
+  const drawn = set.pre === null ? set.lessons : [...set.lessons, set.pre]
+  return drawn.length > 0 && drawn.every((id) => !materialIds.has(id))
+}
 
 interface WeekRow {
   kind: 'lesson' | 'pre'
@@ -41,6 +66,8 @@ export function WeekSetCard(): React.JSX.Element {
   /** 交接进行中的材料 id（行级防抖） */
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** 自动重抽 guard：每次挂载最多触发一次，避免「重抽仍是悬空集合」时无限循环 */
+  const autoRedrawRef = useRef(false)
 
   useEffect(() => {
     let alive = true
@@ -54,6 +81,21 @@ export function WeekSetCard(): React.JSX.Element {
         setWeekSet(set)
         setMaterials(snapshot.materials)
         setRecords(snapshot.records)
+        // 存储集合完全悬空（所有已抽 id 都无材料）且抽题池非空：自动重抽一次
+        const materialIds = new Set(snapshot.materials.map((material) => material.id))
+        if (
+          !autoRedrawRef.current &&
+          isFullyMissing(set, materialIds) &&
+          hasDrawablePools(snapshot.materials)
+        ) {
+          autoRedrawRef.current = true
+          try {
+            const redrawn = await window.aurora.week.redraw()
+            if (alive) setWeekSet(redrawn)
+          } catch {
+            // 自动重抽失败：保留已存集合（行内禁用 + 提示手动重抽），不打断其余卡片
+          }
+        }
       } catch (err) {
         if (alive) setError(errorMessage(err))
       } finally {

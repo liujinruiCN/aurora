@@ -8,7 +8,9 @@ const enUS = {
       switchLanguage: 'Switch language',
       themeDark: 'Dark',
       themeLight: 'Light',
-      themeSystem: 'System'
+      themeSystem: 'System',
+      retry: 'Retry',
+      statsFailed: 'Could not load stats: {{error}}'
     },
     nav: {
       dashboard: 'Home',
@@ -36,7 +38,6 @@ const enUS = {
       sectionRecent: 'Recent activity',
       sectionStarJar: 'Star jar',
       recentEmpty: 'No sessions yet — transcribe an audio file to begin.',
-      weekEmpty: 'Nothing drawn for this week yet.',
       weekTitle: 'This week',
       weekRedraw: 'Redraw',
       weekRedrawConfirm: 'Confirm redraw',

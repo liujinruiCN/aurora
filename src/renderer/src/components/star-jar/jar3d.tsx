@@ -1,5 +1,6 @@
 import { lazy, Suspense, useMemo } from 'react'
 import { cn } from '../../lib/cn'
+import { usePrefersReducedMotion } from '../../lib/use-prefers-reduced-motion'
 
 /**
  * 3D 折纸星玻璃罐（Plan 4 T5）。
@@ -35,15 +36,7 @@ export function detectWebGL(): boolean {
   }
 }
 
-/** prefers-reduced-motion：命中则跳过下落/浮动动画，里程碑灯光关闭 */
-export function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  } catch {
-    return false
-  }
-}
+/** prefers-reduced-motion：命中则跳过下落/浮动动画，里程碑灯光关闭（运行时实时订阅，见 lib/use-prefers-reduced-motion） */
 
 const SIZE_CLASS: Record<Jar3DSize, string> = {
   lg: 'h-full w-full',
@@ -51,9 +44,9 @@ const SIZE_CLASS: Record<Jar3DSize, string> = {
 }
 
 export function Jar3D({ points, active = true, size = 'lg' }: Jar3DProps): React.JSX.Element {
-  // 每实例探测一次（探针 canvas 很便宜）；WebGL 可用性与系统动效偏好不随 props 变化
+  // 每实例探测一次（探针 canvas 很便宜）；WebGL 可用性不随 props 变化
   const webgl = useMemo(detectWebGL, [])
-  const reducedMotion = useMemo(prefersReducedMotion, [])
+  const reducedMotion = usePrefersReducedMotion()
 
   if (!webgl) {
     return (

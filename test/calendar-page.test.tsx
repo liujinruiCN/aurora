@@ -34,6 +34,16 @@ function dateKey(offsetDays: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/** 本月内既非今天也非昨天的日 key（保证无统计数据，用于空态断言） */
+function emptyDateKey(): string {
+  const now = new Date()
+  for (let day = 1; day <= 28; day++) {
+    const key = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(day)}`
+    if (key !== dateKey(0) && key !== dateKey(-1)) return key
+  }
+  throw new Error('no empty day in current month')
+}
+
 /** 相对今天的本地时刻 → ISO 字符串（经 Date 往返后本地日不变） */
 function isoAt(offsetDays: number, hour: number): string {
   const now = new Date()
@@ -157,12 +167,21 @@ describe('CalendarPage', () => {
     expect(rows[0]).toHaveTextContent('Today Take')
     expect(rows[0]).toHaveTextContent('whisper-base')
 
-    // 年热力图：今日选中；月历：今日高亮 + 点数圆点
+    // 年热力图：今日选中；月历：今日高亮 + 点数圆点 + 小号点数字样 + 完整日期/计数 title
     expect(screen.getByTestId(`heat-cell-${dateKey(0)}`)).toHaveAttribute('aria-pressed', 'true')
     const monthCell = screen.getByTestId(`month-cell-${dateKey(0)}`)
     expect(monthCell).toHaveAttribute('data-today', 'true')
     expect(monthCell).toHaveAttribute('data-points', '3')
+    expect(monthCell).toHaveAttribute(
+      'title',
+      `${dateKey(0)} · 积分 3 · 识别 2 · 练习 1`
+    )
     expect(screen.getByTestId(`month-dot-${dateKey(0)}`)).toBeInTheDocument()
+    expect(screen.getByTestId(`month-points-${dateKey(0)}`)).toHaveTextContent('3')
+    // 昨天若与今天同月，也有小号点数（跨月首日无该格）
+    if (dateKey(-1).startsWith(dateKey(0).slice(0, 7))) {
+      expect(screen.getByTestId(`month-points-${dateKey(-1)}`)).toHaveTextContent('1')
+    }
   })
 
   it('点击热力日格切换详情：计数与当日记录联动', async () => {
@@ -196,6 +215,23 @@ describe('CalendarPage', () => {
     expect(screen.getByTestId('day-detail-practices')).toHaveTextContent('0')
     expect(await screen.findByTestId('day-empty')).toBeInTheDocument()
     expect(screen.getByTestId(`heat-cell-${target}`)).toHaveAttribute('aria-pressed', 'true')
+    // 无点数的日格不显示小号点数字样
+    expect(screen.queryByTestId(`month-points-${emptyDateKey()}`)).toBeNull()
+  })
+
+  it('统计加载失败：页面顶部错误行 + 重试按钮，重试成功后错误清除', async () => {
+    const aurora = stubAurora()
+    aurora.activity.summary.mockRejectedValueOnce(new Error('boom'))
+    renderPage()
+
+    const errorRow = await screen.findByTestId('calendar-stats-error')
+    expect(errorRow).toHaveTextContent('统计数据加载失败：boom')
+    const retry = screen.getByTestId('calendar-stats-retry')
+    expect(retry).toHaveTextContent('重试')
+
+    fireEvent.click(retry)
+    await waitSummary()
+    expect(screen.queryByTestId('calendar-stats-error')).toBeNull()
   })
 
   it('点击当日记录进入：getTranscript → handoff → 跳转提词器', async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { initI18n } from '../src/renderer/src/lib/i18n'
@@ -86,7 +86,8 @@ describe('DashboardPage', () => {
       </MemoryRouter>
     )
     expect(screen.getByTestId('dash-greeting')).toBeInTheDocument()
-    expect(screen.getByTestId('stat-total')).toBeInTheDocument()
+    // 首次加载先出骨架，随后替换为三张统计卡
+    expect(await screen.findByTestId('stat-total')).toBeInTheDocument()
     expect(screen.getByTestId('stat-streak')).toBeInTheDocument()
     expect(screen.getByTestId('stat-points')).toBeInTheDocument()
     expect(screen.getAllByTestId(/module-card-/)).toHaveLength(4)
@@ -94,6 +95,51 @@ describe('DashboardPage', () => {
     // 零数据：三张统计卡与星罐都是 0
     expect(within(screen.getByTestId('stat-total')).getByText('0')).toBeInTheDocument()
     expect(await screen.findByTestId('star-jar')).toHaveAttribute('data-points', '0')
+  })
+
+  it('首次加载统计条显示 3 卡骨架，加载完成后替换为真实统计卡', async () => {
+    const aurora = stubAurora({})
+    let settle!: (summary: ActivitySummary) => void
+    aurora.activity.summary.mockImplementation(
+      () => new Promise<ActivitySummary>((resolve) => (settle = resolve))
+    )
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    )
+
+    const skeleton = await screen.findByTestId('stats-skeleton')
+    // 3 张骨架卡（统计条形状占位）
+    expect(skeleton.children).toHaveLength(3)
+    expect(screen.queryByTestId('stat-total')).toBeNull()
+
+    await act(async () => {
+      settle(makeSummary())
+    })
+    expect(await screen.findByTestId('stat-total')).toBeInTheDocument()
+    expect(screen.queryByTestId('stats-skeleton')).toBeNull()
+    expect(within(screen.getByTestId('stat-total')).getByText('42')).toBeInTheDocument()
+  })
+
+  it('统计加载失败：错误行 + 重试按钮，重试成功后显示真实统计并清除错误', async () => {
+    const aurora = stubAurora({})
+    aurora.activity.summary.mockRejectedValueOnce(new Error('boom'))
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    )
+
+    const errorRow = await screen.findByTestId('dashboard-stats-error')
+    expect(errorRow).toHaveTextContent('统计数据加载失败：boom')
+    const retry = screen.getByTestId('dashboard-stats-retry')
+    expect(retry).toHaveTextContent('重试')
+
+    fireEvent.click(retry)
+    const total = await screen.findByTestId('stat-total')
+    expect(await within(total).findByText('42')).toBeInTheDocument()
+    expect(screen.queryByTestId('dashboard-stats-error')).toBeNull()
   })
 
   it('统计卡 / 日历 / 星罐读真实 summary；最近活动取最新 3 条', async () => {
@@ -111,8 +157,9 @@ describe('DashboardPage', () => {
       </MemoryRouter>
     )
 
-    // 三项统计 = 识别总数 / 连续天数 / 积分
-    expect(await within(screen.getByTestId('stat-total')).findByText('42')).toBeInTheDocument()
+    // 三项统计 = 识别总数 / 连续天数 / 积分（先等骨架退场）
+    const totalCard = await screen.findByTestId('stat-total')
+    expect(within(totalCard).getByText('42')).toBeInTheDocument()
     expect(within(screen.getByTestId('stat-streak')).getByText('3')).toBeInTheDocument()
     expect(within(screen.getByTestId('stat-points')).getByText('45')).toBeInTheDocument()
 

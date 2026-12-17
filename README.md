@@ -75,6 +75,6 @@ OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo
 
 ## 已知限制
 
-- sherpa ASR（SenseVoice / Paraformer）在主进程主线程同步解码：长音频识别期间界面可能卡顿；移入 worker 列为后续计划（R7）。
+- sherpa ASR（SenseVoice / Paraformer）解码已在 worker 线程执行（`sherpa-asr-worker.mjs`，主线程只做 IPC/结果转发，不再同步推理）；单次识别超时上限 120s，超时或 worker 崩溃按错误上报（不静默），超长音频建议先用媒体工具箱裁剪。
 - 不支持 WASAPI 独占「位完美」输出：采用共享模式 + SoXR 高质量重采样（设计上的非目标）。
 - e2e 依赖 `resources/bin` 中已获取的 ffmpeg/ffprobe（teleprompter spec 现场用 ffmpeg 生成测试 wav，播放前探测依赖 ffprobe）；whisper 真实 IT 依赖 whisper-cli 与 ggml-base.bin，缺失时相应用例跳过或失败。

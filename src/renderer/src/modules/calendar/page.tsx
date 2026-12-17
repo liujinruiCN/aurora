@@ -9,6 +9,7 @@ import { HeatmapFull } from '../../components/charts/heatmap-full'
 import { Jar3D } from '../../components/star-jar/jar3d'
 import { handoffToTeleprompter } from '../../lib/handoff'
 import { toDateKey } from '../../lib/heatmap'
+import { usePageVisible } from '../../lib/use-page-visible'
 import { cn } from '../../lib/cn'
 import { usePlayerStore } from '../../state/player'
 import { useStatsStore, useStatsSync } from '../../state/stats'
@@ -46,7 +47,7 @@ interface MonthCalendarProps {
   onSelectDay(date: string): void
 }
 
-/** 当月迷你月历：日格点数圆点、今日高亮、点击选中（与年热力共用同一个选中日）。 */
+/** 当月迷你月历：日格点数圆点 + 小号点数字样、今日高亮、点击选中（与年热力共用同一个选中日）。 */
 function MonthCalendar({
   days,
   month,
@@ -54,7 +55,7 @@ function MonthCalendar({
   today,
   onSelectDay
 }: MonthCalendarProps): React.JSX.Element {
-  const { i18n } = useTranslation()
+  const { t, i18n } = useTranslation()
   const language = i18n.language
 
   const title = useMemo(
@@ -83,9 +84,11 @@ function MonthCalendar({
           row.map((date, columnIndex) => {
             const key = `${rowIndex}-${columnIndex}`
             if (date === null) return <span key={key} aria-hidden="true" />
-            const points = days[date]?.points ?? 0
+            const activity = days[date]
+            const points = activity?.points ?? 0
             const isToday = date === today
             const isSelected = date === selected
+            const label = `${date} · ${t('calendar.points')} ${points} · ${t('calendar.recognitions')} ${activity?.recognitions ?? 0} · ${t('calendar.practices')} ${activity?.practices ?? 0}`
             return (
               <button
                 key={key}
@@ -94,6 +97,8 @@ function MonthCalendar({
                 data-points={points}
                 data-today={isToday || undefined}
                 aria-pressed={isSelected}
+                title={label}
+                aria-label={label}
                 onClick={() => onSelectDay(date)}
                 className={cn(
                   'relative mx-auto flex h-8 w-8 items-center justify-center rounded-[8px] border border-transparent text-[11px] tabular-nums text-secondary outline-none transition-colors hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/60',
@@ -103,10 +108,18 @@ function MonthCalendar({
               >
                 {Number(date.slice(8))}
                 {points > 0 && (
-                  <span
-                    data-testid={`month-dot-${date}`}
-                    className="absolute bottom-1 h-1 w-1 rounded-full bg-accent"
-                  />
+                  <>
+                    <span
+                      data-testid={`month-points-${date}`}
+                      className="pointer-events-none absolute right-0.5 top-0.5 text-[8px] leading-none tabular-nums text-accent/80"
+                    >
+                      {points}
+                    </span>
+                    <span
+                      data-testid={`month-dot-${date}`}
+                      className="absolute bottom-1 h-1 w-1 rounded-full bg-accent"
+                    />
+                  </>
                 )}
               </button>
             )
@@ -130,6 +143,9 @@ export default function CalendarPage(): React.JSX.Element {
   const navigate = useNavigate()
   useStatsSync()
   const summary = useStatsStore((state) => state.summary)
+  const statsError = useStatsStore((state) => state.error)
+  const refreshStats = useStatsStore((state) => state.refresh)
+  const pageVisible = usePageVisible()
 
   const today = toDateKey(new Date())
   const [selected, setSelected] = useState<string>(() => toDateKey(new Date()))
@@ -187,6 +203,26 @@ export default function CalendarPage(): React.JSX.Element {
         {t('calendar.title')}
       </h2>
 
+      {/* 统计拉取失败：页面顶部内联错误行 + 重试（保持热力/星罐其余布局） */}
+      {statsError !== null && (
+        <div
+          data-testid="calendar-stats-error"
+          role="alert"
+          className="flex items-center gap-2 rounded-[8px] border border-danger/30 bg-danger/10 px-3 py-1.5 text-[11px] text-danger"
+        >
+          <span className="min-w-0 truncate">{t('common.statsFailed', { error: statsError })}</span>
+          <Button
+            data-testid="calendar-stats-retry"
+            variant="ghost"
+            size="sm"
+            className="ml-auto shrink-0"
+            onClick={() => void refreshStats()}
+          >
+            {t('common.retry')}
+          </Button>
+        </div>
+      )}
+
       <div className="grid grid-cols-[1fr_360px] gap-5">
         {/* T5 大星罐主展示：3D 折纸星玻璃罐（无 WebGL 自动降级为静态罐 + 点数） */}
         <Card
@@ -195,7 +231,7 @@ export default function CalendarPage(): React.JSX.Element {
           className="relative flex h-80 flex-col items-center justify-center"
         >
           <div className="absolute inset-0 p-3">
-            <Jar3D points={points} size="lg" active />
+            <Jar3D points={points} size="lg" active={pageVisible} />
           </div>
           <div className="pointer-events-none absolute inset-x-0 bottom-3 flex items-baseline justify-center gap-1.5">
             <span data-testid="jar-points" className="text-2xl font-bold tabular-nums text-primary">

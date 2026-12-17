@@ -1,26 +1,12 @@
-import { useEffect, useState, type DragEvent } from 'react'
+import { useState, type DragEvent } from 'react'
 import { motion } from 'framer-motion'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown, FolderOpen, X } from '@phosphor-icons/react'
 import { Button } from '../../../components/ui/button'
 import { Card } from '../../../components/ui/card'
 import { cn } from '../../../lib/cn'
+import { usePrefersReducedMotion } from '../../../lib/use-prefers-reduced-motion'
 import { baseNameOf, fileKindOf, useRecognizeStore } from '../../../state/recognize'
-
-/** 系统偏好「减少动态效果」：命中时箭头不再循环浮动（matchMedia 变化实时生效） */
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(
-    () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-  )
-  useEffect(() => {
-    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-    if (!query) return undefined
-    const onChange = (event: MediaQueryListEvent): void => setReduced(event.matches)
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
-  }, [])
-  return reduced
-}
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`

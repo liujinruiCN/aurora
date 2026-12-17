@@ -8,7 +8,9 @@ const zhCN = {
       switchLanguage: '切换语言',
       themeDark: '暗色',
       themeLight: '亮色',
-      themeSystem: '跟随系统'
+      themeSystem: '跟随系统',
+      retry: '重试',
+      statsFailed: '统计数据加载失败：{{error}}'
     },
     nav: {
       dashboard: '首页',
@@ -36,7 +38,6 @@ const zhCN = {
       sectionRecent: '最近活动',
       sectionStarJar: '星星罐',
       recentEmpty: '还没有练习记录，去识别一段音频开始吧。',
-      weekEmpty: '本周还没有抽题，去「本周任务」抽一抽。',
       weekTitle: '本周任务',
       weekRedraw: '重抽',
       weekRedrawConfirm: '确认重抽',

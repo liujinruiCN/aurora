@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Fire, Star, Waveform } from '@phosphor-icons/react'
 import type { RecordEntry } from '@shared/library'
 import { Badge } from '../../components/ui/badge'
+import { Button } from '../../components/ui/button'
+import { Card } from '../../components/ui/card'
 import { useStatsStore, useStatsSync } from '../../state/stats'
 import { Hero } from './components/hero'
 import { StatCard } from './components/stat-card'
@@ -25,6 +27,9 @@ export default function DashboardPage(): React.JSX.Element {
   const { t } = useTranslation()
   useStatsSync()
   const summary = useStatsStore((state) => state.summary)
+  const statsError = useStatsStore((state) => state.error)
+  const statsLoading = useStatsStore((state) => state.loading)
+  const refreshStats = useStatsStore((state) => state.refresh)
   const [recent, setRecent] = useState<RecordEntry[]>([])
 
   useEffect(() => {
@@ -68,11 +73,38 @@ export default function DashboardPage(): React.JSX.Element {
     <div className="mx-auto grid max-w-5xl grid-cols-[1fr_320px] gap-5">
       <div className="flex flex-col gap-5">
         <Hero />
-        <div className="grid grid-cols-3 gap-3">
-          <StatCard id="stat-total" label={t('dashboard.statTotal')} value={totals.recognitions} unit={t('dashboard.statUnitTimes')} icon={<Waveform size={18} />} />
-          <StatCard id="stat-streak" label={t('dashboard.statStreak')} value={totals.streakDays} unit={t('dashboard.statUnitDays')} icon={<Fire size={18} />} />
-          <StatCard id="stat-points" label={t('dashboard.statPoints')} value={totals.points} unit={t('dashboard.statUnitPoints')} icon={<Star size={18} />} />
-        </div>
+        {/* 统计拉取失败：内联错误行 + 重试（首次加载仍显示骨架，不阻塞页面其他卡片） */}
+        {statsError !== null && (
+          <div
+            data-testid="dashboard-stats-error"
+            role="alert"
+            className="flex items-center gap-2 rounded-[8px] border border-danger/30 bg-danger/10 px-3 py-1.5 text-[11px] text-danger"
+          >
+            <span className="min-w-0 truncate">{t('common.statsFailed', { error: statsError })}</span>
+            <Button
+              data-testid="dashboard-stats-retry"
+              variant="ghost"
+              size="sm"
+              className="ml-auto shrink-0"
+              onClick={() => void refreshStats()}
+            >
+              {t('common.retry')}
+            </Button>
+          </div>
+        )}
+        {statsLoading && summary === null ? (
+          <div data-testid="stats-skeleton" aria-hidden className="grid grid-cols-3 gap-3">
+            {[0, 1, 2].map((index) => (
+              <Card key={index} className="h-[76px] animate-pulse bg-surface-2" />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-3">
+            <StatCard id="stat-total" label={t('dashboard.statTotal')} value={totals.recognitions} unit={t('dashboard.statUnitTimes')} icon={<Waveform size={18} />} />
+            <StatCard id="stat-streak" label={t('dashboard.statStreak')} value={totals.streakDays} unit={t('dashboard.statUnitDays')} icon={<Fire size={18} />} />
+            <StatCard id="stat-points" label={t('dashboard.statPoints')} value={totals.points} unit={t('dashboard.statUnitPoints')} icon={<Star size={18} />} />
+          </div>
+        )}
         <WeekSetCard />
         <section>
           <div className="mb-2 flex items-center gap-2">

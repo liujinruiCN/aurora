@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
-import { nextStarEvents, STAR_CAP } from './star-feed'
+import { nextStarEvents, reconcileSpawn, STAR_CAP, type SpawnFlight } from './star-feed'
 
 /**
  * 折纸星玻璃罐的 R3F 画布层（Plan 4 T5），仅在 WebGL 探测通过后被 lazy 加载，
@@ -134,7 +134,12 @@ function Scene({ points, reducedMotion }: SceneProps): React.JSX.Element {
   const groupRef = useRef<THREE.Group>(null)
   const lightRef = useRef<THREE.PointLight>(null)
   const prevPointsRef = useRef(points)
-  const spawnRef = useRef<{ firstIndex: number; total: number; startedAt: number } | null>(null)
+  /**
+   * 在飞补星快照（Plan 5 T7）：每颗星保留自己的 startedAt。
+   * 动画未结束就再次刷新点数时，旧星的矩阵不被重写（否则起点跳变 = pop），
+   * 只有本次新增的星从罐口开始下落；见 reconcileSpawn。
+   */
+  const spawnRef = useRef<SpawnFlight[]>([])
   const flashStartsRef = useRef<number[]>([])
 
   // 复用临时对象，避免每帧/每次点数变化分配
@@ -167,10 +172,24 @@ function Scene({ points, reducedMotion }: SceneProps): React.JSX.Element {
     const spawnable = reducedMotion ? 0 : Math.min(spawn, newVisible)
     const firstSpawn = count - spawnable
 
+    // 合并旧的在飞补星：未播完的保留各自 startedAt，只有新增索引从罐口开始下落；
+    // reducedMotion 时不播任何补星动画（直接落位）。
+    const now = performance.now()
+    const { kept, added } = reconcileSpawn(firstSpawn, count, spawnRef.current)
+    const flying = reducedMotion
+      ? []
+      : kept.filter((flight) => now - flight.startedAt < SPAWN_MS)
+    const fresh = reducedMotion ? [] : added
+    spawnRef.current = [...flying, ...fresh.map((index) => ({ index, startedAt: now }))]
+    const keptIndices = new Set(flying.map((flight) => flight.index))
+    const freshIndices = new Set(fresh)
+
     for (let i = 0; i < count; i++) {
       const slot = layout[i]
       if (slot === undefined) break
-      if (i >= firstSpawn) {
+      // 在飞中的旧星：保留当前矩阵，由 useFrame 按各自起点继续推进（避免刷新时 pop）
+      if (keptIndices.has(i)) continue
+      if (freshIndices.has(i)) {
         // 新星先放在罐口上方的小半径内，由 useFrame 落到槽位
         const angle = (i / Math.max(count, 1)) * Math.PI * 2
         scratch.position.set(Math.cos(angle) * 0.14, MOUTH_Y, Math.sin(angle) * 0.14)
@@ -184,12 +203,7 @@ function Scene({ points, reducedMotion }: SceneProps): React.JSX.Element {
     mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor !== null) mesh.instanceColor.needsUpdate = true
 
-    if (spawnable > 0) {
-      spawnRef.current = { firstIndex: firstSpawn, total: count, startedAt: performance.now() }
-    }
-
     if (!reducedMotion && milestonesReached.length > 0) {
-      const now = performance.now()
       flashStartsRef.current = [
         ...flashStartsRef.current,
         ...milestonesReached.map(() => now)
@@ -209,25 +223,29 @@ function Scene({ points, reducedMotion }: SceneProps): React.JSX.Element {
         : Math.sin(state.clock.elapsedTime * 1.1) * 0.02
     }
 
-    // 补星：从罐口落向槽位，ease-out + 下落中轻微翻转
-    const spawnState = spawnRef.current
-    if (spawnState !== null) {
-      const t = Math.min(1, (now - spawnState.startedAt) / SPAWN_MS)
-      const eased = 1 - Math.pow(1 - t, 3)
-      const last = Math.min(mesh.count, spawnState.total)
-      for (let i = spawnState.firstIndex; i < last; i++) {
-        const slot = layout[i]
+    // 补星：从罐口落向槽位，ease-out + 下落中轻微翻转。
+    // 每颗星按自己的 startedAt 推进：刷新中途加入的新星不与旧星共享时间轴。
+    const flights = spawnRef.current
+    if (flights.length > 0) {
+      const remaining: SpawnFlight[] = []
+      for (const flight of flights) {
+        const index = flight.index
+        if (index >= mesh.count) continue // 点数回退后已不可见
+        const slot = layout[index]
         if (slot === undefined) continue
-        const angle = (i / Math.max(spawnState.total, 1)) * Math.PI * 2
+        const t = Math.min(1, (now - flight.startedAt) / SPAWN_MS)
+        const eased = 1 - Math.pow(1 - t, 3)
+        const angle = (index / Math.max(mesh.count, 1)) * Math.PI * 2
         scratch.position.set(Math.cos(angle) * 0.14, MOUTH_Y, Math.sin(angle) * 0.14)
         scratch.position.lerp(slot.position, eased)
         scratch.spin.setFromAxisAngle(scratch.spinAxis, (1 - eased) * Math.PI * 2)
         scratch.quaternion.copy(slot.quaternion).multiply(scratch.spin)
         scratch.matrix.compose(scratch.position, scratch.quaternion, slot.scale)
-        mesh.setMatrixAt(i, scratch.matrix)
+        mesh.setMatrixAt(index, scratch.matrix)
+        if (t < 1) remaining.push(flight)
       }
       mesh.instanceMatrix.needsUpdate = true
-      if (t >= 1) spawnRef.current = null
+      if (remaining.length !== flights.length) spawnRef.current = remaining
     }
 
     // 里程碑：点光强度脉冲；每个里程碑各贡献一个 0.6s 正弦脉冲

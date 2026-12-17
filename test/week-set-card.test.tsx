@@ -219,4 +219,38 @@ describe('WeekSetCard', () => {
     expect(aurora.library.getTranscript).not.toHaveBeenCalled()
     expect(handoffMock).not.toHaveBeenCalled()
   })
+
+  it('存储集合全悬空且池非空：自动重抽一次并渲染新集合', async () => {
+    const aurora = stubAurora({
+      set: { ...WEEK, lessons: ['ghost-a', 'ghost-b'], pre: 'ghost-p' },
+      materials: [
+        material({ id: 'mat-b', category: 'lesson-2', title: 'Lesson B', activeRecordId: 'rec-b' }),
+        material({ id: 'mat-p', category: 'pre-intro', title: 'Pre Intro', activeRecordId: 'rec-p' })
+      ],
+      records: [
+        record({ id: 'rec-b', materialId: 'mat-b' }),
+        record({ id: 'rec-p', materialId: 'mat-p', sourceType: 'text', sourcePath: 'D:/text/p.txt' })
+      ],
+      redraw: { week: '2026-W51', lessons: ['mat-b'], pre: 'mat-p', createdAt: 9 }
+    })
+    renderCard()
+
+    // 新集合直接替换悬空集合：不出现「材料已删除」行
+    expect(await screen.findByText('Lesson B')).toBeInTheDocument()
+    expect(screen.getByText('Pre Intro')).toBeInTheDocument()
+    expect(screen.queryByTestId('week-row-removed')).toBeNull()
+    expect(aurora.week.redraw).toHaveBeenCalledTimes(1)
+  })
+
+  it('存储集合全悬空但抽题池为空：不自动重抽，保留已删除提示', async () => {
+    const aurora = stubAurora({
+      set: { ...WEEK, lessons: ['ghost-a'], pre: null },
+      materials: [material({ id: 'mat-x', category: 'other', title: 'Other', activeRecordId: 'rec-x' })],
+      records: [record({ id: 'rec-x', materialId: 'mat-x' })]
+    })
+    renderCard()
+
+    expect(await screen.findByTestId('week-row-removed')).toBeInTheDocument()
+    expect(aurora.week.redraw).not.toHaveBeenCalled()
+  })
 })

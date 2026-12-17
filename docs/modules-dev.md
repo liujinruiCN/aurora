@@ -262,7 +262,7 @@ const dir = app.isPackaged
   : join(app.getAppPath(), 'resources', 'bin')
 ```
 
-- 原生模块与 worker 脚本（`tts-sherpa-worker.mjs`）需 `asarUnpack`，否则 worker 无法从 asar 内运行；sherpa ASR 目前仍在主进程主线程用 `createRequire` 同步解码，尚未 worker 化（见 README「已知限制」，移入 worker 为后续计划）；
+- 原生模块与 worker 脚本（`tts-sherpa-worker.mjs` / `sherpa-asr-worker.mjs` / 共享 `wav16.mjs`）需 `asarUnpack`，否则 worker 无法从 asar 内运行；sherpa ASR 解码已在 worker 线程执行（`sherpa-asr.ts` 只是 worker 客户端），主进程主线程不再同步调用 sherpa 推理；
 - 测试钩子（`AURORA_USER_DATA`、`AURORA_DIALOG_SAVE_PATH`、`AURORA_OPEN_FILE`）必须留在 `!app.isPackaged` 守卫内，打包态无效；
 - 新模块若引入新的大资产，同步更新 `scripts/fetch-*` 与 README 的资产说明。
 

@@ -80,7 +80,7 @@ function classify(materials: readonly WeekDrawInput[]): {
 /**
  * 抽本周题集：
  * - lessons：按 LESSON_CATEGORIES 顺序排列候选分类，逐个无放回抽取，直到 2 篇或池空；
- *   同一分类多材料时再抽 1 次（保证两课来自不同 lesson-N，且不会重复材料）。
+ *   每个分类至多抽 1 篇（两课必来自不同 lesson-N，且不会重复材料）。
  * - pre：pre-* 全部材料合并成一池抽 1 篇；旧值 'pre' 经归一化视同 pre-intro（可抽）。
  * - 旧值 'lesson' 归一化为 other，不参与抽题（R6）。
  */

@@ -39,3 +39,42 @@ export function nextStarEvents(prev: number, next: number, cap = STAR_CAP): Star
 
   return { spawn: Math.min(delta, Math.max(cap, 0)), milestonesReached }
 }
+
+/** 一颗仍在播放补星动画的星：实例索引 + 自己的下落开始时间 */
+export interface SpawnFlight {
+  /** 实例索引（罐底→顶层序） */
+  index: number
+  /** 该星补星动画的开始时间（performance.now()，刷新不重置） */
+  startedAt: number
+}
+
+export interface SpawnReconcile {
+  /** 仍在可见范围内的旧在飞补星（各自 startedAt 原样保留，刷新不得改写它们的起点） */
+  kept: SpawnFlight[]
+  /** 本次新增、需要从罐口开始下落的实例索引（[cur, next) 中去掉已在飞的） */
+  added: number[]
+}
+
+/**
+ * 补星快照结算（Plan 5 T7，纯函数）：点数刷新时合并「旧的在飞补星」与「本次新增补星」。
+ * - 旧补星动画未结束就再次刷新时，其矩阵不得被重写（否则会从槽位/罐口跳变 = pop）；
+ *   因此 kept 保留各自 startedAt，只由 useFrame 继续推进；
+ * - added = [cur, next) 内尚未在飞的索引（cur/next 为刷新前后的可见星数，已按 cap 收敛）；
+ * - 超出 next 的旧在飞索引直接丢弃（实例已不可见）。
+ * 入参不做修改，返回新数组。
+ */
+export function reconcileSpawn(
+  cur: number,
+  next: number,
+  inFlight: readonly SpawnFlight[]
+): SpawnReconcile {
+  const from = Math.max(0, Math.floor(cur))
+  const to = Math.max(0, Math.floor(next))
+  const kept = inFlight.filter((flight) => flight.index < to)
+  const flying = new Set(kept.map((flight) => flight.index))
+  const added: number[] = []
+  for (let index = from; index < to; index++) {
+    if (!flying.has(index)) added.push(index)
+  }
+  return { kept, added }
+}
