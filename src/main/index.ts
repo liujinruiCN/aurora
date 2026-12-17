@@ -35,6 +35,7 @@ import { createSapiProvider } from './services/providers/tts-sapi'
 import { createSherpaProvider } from './services/providers/tts-sherpa'
 import { createWhisperProvider } from './services/providers/whisper-cli'
 import { createRecognitionService } from './services/recognition'
+import { seedModels } from './services/seeder'
 import { createSettingsService } from './services/settings'
 import { createStatsService } from './services/stats'
 import { createToolboxService } from './services/toolbox'
@@ -90,7 +91,7 @@ function createWindow(): BrowserWindow {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const auroraDir = join(app.getPath('userData'), 'aurora')
     const settings = createSettingsService(auroraDir)
     bindSettings(ipcMain, settings)
@@ -118,6 +119,22 @@ if (!app.requestSingleInstanceLock()) {
     const modelsDir = app.isPackaged
       ? join(auroraDir, 'models')
       : join(app.getAppPath(), 'resources', 'models')
+    // 首次启动播种（Plan 5 T4，阻断项 I2）：打包态把 extraResources/models-seed
+    // 随包资产 copy-if-missing 到 userData 模型目录（不覆盖用户资产、marker 后尊重删除）；
+    // dev 直接用 resources/models 无需播种。await 在模型消费者（模型管理/识别/TTS）
+    // 创建之前，保证首启模型探测可见种子；本地同盘拷贝（whisper+OCR ≈150MB）耗时可接受。
+    if (app.isPackaged) {
+      const seed = await seedModels({
+        seedDir: join(process.resourcesPath, 'models-seed'),
+        modelsDir
+      })
+      if (seed.error !== undefined) {
+        // best-effort：播种失败不阻塞启动（功能页各自提示模型缺失）
+        console.warn(`[aurora] model seeding failed: ${seed.error}`)
+      } else if (seed.seeded.length > 0) {
+        console.info(`[aurora] seeded ${seed.seeded.length} model file(s) on first run`)
+      }
+    }
     const exportsDir = join(auroraDir, 'exports')
     const libraryDir = join(auroraDir, 'library')
     const library = createLibraryService(libraryDir)
