@@ -5,6 +5,8 @@ export interface TranscriptWord {
   end: number
   /** 识别置信度（0..1），伪词内插时不填 */
   conf?: number
+  /** 低置信标记（markUncertain 写出，仅用于 UI 呈现；解析器不设置） */
+  uncertain?: boolean
 }
 
 export interface TranscriptSegment {
