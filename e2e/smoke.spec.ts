@@ -44,9 +44,9 @@ test('应用启动、主题与语言切换、路由可达', async () => {
     await window.getByTestId('lang-toggle').click()
     await expect(window.getByRole('heading', { name: /Good|morning|afternoon|evening|night/i })).toBeVisible()
 
-    // 路由：点击提词器显示建设中占位
+    // 路由：点击提词器进入真实页面（空态拖放区 + 打开媒体按钮）
     await window.getByTestId('nav-teleprompter').click()
-    await expect(window.getByText('Coming soon')).toBeVisible()
+    await expect(window.getByTestId('tp-open-media')).toBeVisible()
   } finally {
     await app?.close()
     rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

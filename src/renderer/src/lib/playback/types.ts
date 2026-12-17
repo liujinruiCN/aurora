@@ -6,7 +6,7 @@ export interface PlaybackState {
   ended: boolean
 }
 
-/** 待播放媒体：url 为调用方转换好的 file:// URL */
+/** 待播放媒体：url 为调用方转换好的 aurora-media:// URL（自定义协议由主进程服务） */
 export interface MediaSource {
   path: string
   url: string
@@ -26,6 +26,8 @@ export interface PlaybackClock {
   pause(): void
   seek(sec: number): void
   setRate(rate: number): void
+  /** 音量 0..1（NaN → 1，实现负责 clamp）；对后续调度同样生效 */
+  setVolume(volume: number): void
   getPosition(): number
   getDuration(): number
   subscribe(cb: (state: PlaybackState) => void): () => void

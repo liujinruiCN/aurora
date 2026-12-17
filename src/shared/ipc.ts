@@ -9,6 +9,7 @@ export const IPC = {
   mediaProbe: 'media:probe',
   mediaPeaks: 'media:peaks',
   mediaDecodePcm: 'media:decodePcm',
+  transcriptRead: 'transcript:read',
   dialogOpen: 'dialog:open',
   practiceReport: 'practice:report'
 } as const
@@ -43,6 +44,10 @@ export interface AuroraApi {
     probe(path: string): Promise<MediaInfo>
     peaks(path: string, buckets?: number): Promise<PeaksResult>
     decodePcm(path: string, targetSampleRate: number): Promise<PcmResult>
+  }
+  transcript: {
+    /** 读取转写文件全文（主进程校验路径后以 utf8 读取） */
+    read(path: string): Promise<string>
   }
   dialog: AppDialogApi
 }

@@ -10,8 +10,9 @@ const info: MediaInfo = {
 }
 
 function fakeCtx() {
-  const sources: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; buffer: unknown; playbackRate: { value: number }; onended: (() => void) | null }[] = []
+  const sources: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; buffer: unknown; playbackRate: { value: number }; onended: (() => void) | null; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = []
   const buffers: { length: number; duration: number; copyToChannel: ReturnType<typeof vi.fn<(data: Float32Array, channel: number, offset: number) => void>> }[] = []
+  const gains: { gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = []
   const ctx = {
     sampleRate: 48000,
     currentTime: 0,
@@ -19,6 +20,11 @@ function fakeCtx() {
     resume: vi.fn(async () => {}),
     suspend: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
+    createGain: () => {
+      const g = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }
+      gains.push(g)
+      return g
+    },
     createBuffer: (ch: number, len: number, rate: number) => {
       const buf = {
         numberOfChannels: ch, length: len, sampleRate: rate, duration: len / rate,
@@ -34,7 +40,7 @@ function fakeCtx() {
       return s
     }
   }
-  return { ctx: ctx as unknown as AudioContext, sources, buffers }
+  return { ctx: ctx as unknown as AudioContext, sources, buffers, gains }
 }
 
 const decode = vi.fn(async () => ({ sampleRate: 48000, channels: 2, data: new ArrayBuffer(48000 * 2 * 4 * 10) }))
@@ -128,5 +134,15 @@ describe('createPcmEngine (E2)', () => {
     expect(calls[0]![2]).toBe(0)
     expect(Array.from(calls[0]![0])).toEqual([0.5, 0.5, 0.5, 0.5])
     expect(Array.from(calls[1]![0])).toEqual([-0.5, -0.5, -0.5, -0.5])
+  })
+  it('setVolume 作用于共享 gain 节点，source 经 gain 输出而非直连 destination', async () => {
+    const { ctx, sources, gains } = fakeCtx()
+    const engine = createPcmEngine({ audioContext: ctx, decode })
+    await engine.load({ path: info.path, url: '', info })
+    await engine.play()
+    expect(gains).toHaveLength(1)
+    expect(sources[0]!.connect).toHaveBeenCalledWith(gains[0])
+    engine.setVolume(0.3)
+    expect(gains[0]!.gain.value).toBe(0.3)
   })
 })

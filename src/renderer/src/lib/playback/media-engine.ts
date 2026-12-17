@@ -39,6 +39,7 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
   let el: HTMLMediaElement | null = null
   let source: MediaSource | null = null
   let rate = 1
+  let volume = 1
   let disposed = false
   const subscribers = new Set<(state: PlaybackState) => void>()
 
@@ -109,6 +110,13 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
     } catch {
       // 空源 load() 在部分实现中会抛错，忽略
     }
+    element.remove()
+  }
+
+  /** 隐藏挂到文档：便于 DevTools/CDP 观测（volume/src）并让媒体元素生命周期跟随页面 */
+  const mount = (element: HTMLMediaElement): void => {
+    element.hidden = true
+    document.body?.appendChild(element)
   }
 
   /** 等待 loadedmetadata；结束时（成功/失败/超时）移除临时监听并清定时器 */
@@ -158,9 +166,11 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
     const element = createElement(src.info.hasVideo)
     el = element
     source = src
+    mount(element)
     element.preservesPitch = true
     element.defaultPlaybackRate = rate
     element.playbackRate = rate
+    element.volume = volume
     attachListeners(element)
     element.src = src.url
     const ready = waitForMetadata(element, src.url)
@@ -198,6 +208,11 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
     }
   }
 
+  const setVolume = (next: number): void => {
+    volume = clamp(Number.isFinite(next) ? next : 1, 0, 1)
+    if (el) el.volume = volume
+  }
+
   const getPosition = (): number => {
     if (!el || !Number.isFinite(el.currentTime)) return 0
     return el.currentTime
@@ -228,6 +243,7 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
     pause,
     seek,
     setRate,
+    setVolume,
     getPosition,
     getDuration,
     subscribe,

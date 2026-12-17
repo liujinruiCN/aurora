@@ -1,11 +1,24 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron'
 import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import { bindApp, bindDialog, bindMedia, bindSettings } from './ipc'
+import { fromMediaUrl } from '@shared/media-url'
+import { bindApp, bindDialog, bindFiles, bindMedia, bindSettings } from './ipc'
 import { resolveBinsDir } from './services/bins'
 import { createMediaService } from './services/media'
 import { createSettingsService } from './services/settings'
+
+const MEDIA_SCHEME = 'aurora-media'
+
+// dev 页面来自 http 源，file:// 媒体子资源会被 Chromium 拦截（Not allowed to load local
+// resource），因此媒体统一走自定义特权 scheme；必须在 app ready 之前注册。
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: MEDIA_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+  }
+])
 
 // Dev/e2e only: let unpackaged runs point userData at a disposable temp dir (hermetic settings).
 // Packaged builds deliberately ignore the variable so a stray env cannot redirect user data.
@@ -56,14 +69,26 @@ if (!app.requestSingleInstanceLock()) {
     })
     const binsDir = resolveBinsDir(app.isPackaged, app.getAppPath(), process.resourcesPath)
     bindMedia(ipcMain, createMediaService(binsDir))
+    bindFiles(ipcMain, (path, encoding) => readFile(path, encoding))
     bindDialog(ipcMain, dialog)
+    // 自定义媒体协议：aurora-media://file/<encodeURIComponent(path)> → 本地文件。
+    // 测试/热重启下可能已注册，守卫后静默跳过。
+    try {
+      if (!protocol.isProtocolRegistered?.(MEDIA_SCHEME)) {
+        protocol.registerFileProtocol(MEDIA_SCHEME, (request, callback) => {
+          callback({ path: fromMediaUrl(request.url) })
+        })
+      }
+    } catch {
+      // 注册失败不阻塞启动（媒体加载会以常规 load error 呈现）
+    }
     if (!isDev) {
       session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
         cb({
           responseHeaders: {
             ...details.responseHeaders,
             'Content-Security-Policy': [
-              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'"
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; media-src 'self' aurora-media:"
             ]
           }
         })

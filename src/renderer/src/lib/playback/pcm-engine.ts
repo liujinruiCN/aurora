@@ -34,6 +34,9 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
   let ctx: AudioContext | null = options.audioContext ?? null
   let buffer: AudioBuffer | null = null
   let source: AudioBufferSourceNode | null = null
+  /** 共享音量节点：惰性创建，所有 source 经 gain → destination */
+  let gain: GainNode | null = null
+  let volume = 1
   let durationSec = 0
   let rate = 1
   /** 逻辑位置（秒），与 anchorCtxTime 配对作为位置推演基准 */
@@ -56,6 +59,17 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
     if (ctx) return ctx
     ctx = createDefaultContext()
     return ctx
+  }
+
+  /** 惰性创建共享 GainNode（属主 AudioContext）；音量取当前 volume */
+  const ensureGain = (): GainNode => {
+    if (!ctx) throw new Error('playback clock: no media loaded')
+    if (!gain) {
+      gain = ctx.createGain()
+      gain.gain.value = volume
+      gain.connect(ctx.destination)
+    }
+    return gain
   }
 
   /** 播放中位置的未钳制值；暂停时即冻结的 anchor */
@@ -113,7 +127,7 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
     node.buffer = audioBuffer
     node.playbackRate.value = rate
     node.onended = () => handleSourceEnded(nodeGeneration, node)
-    node.connect(context.destination)
+    node.connect(ensureGain())
     source = node
     const offset = clamp(fromSec, 0, Number.isFinite(audioBuffer.duration) ? audioBuffer.duration : fromSec)
     node.start(0, offset)
@@ -219,6 +233,11 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
     rate = nextRate
   }
 
+  const setVolume = (next: number): void => {
+    volume = clamp(Number.isFinite(next) ? next : 1, 0, 1)
+    if (gain) gain.gain.value = volume
+  }
+
   const getDuration = (): number => durationSec
 
   const subscribe = (cb: (state: PlaybackState) => void): (() => void) => {
@@ -235,6 +254,15 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
     playing = false
     stopSource()
     buffer = null
+    const gainNode = gain
+    gain = null
+    if (gainNode) {
+      try {
+        gainNode.disconnect()
+      } catch {
+        // 已断开时忽略
+      }
+    }
     const context = ctx
     ctx = null
     if (context) {
@@ -257,6 +285,7 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
     pause,
     seek,
     setRate,
+    setVolume,
     getPosition,
     getDuration,
     subscribe,

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { MediaInfo } from '@shared/media'
+import { toMediaUrl } from '@shared/media-url'
 import type { TranscriptDoc } from '@shared/transcript'
 import { parseJson } from '@shared/transcript/parse-json'
 import { parseSrt } from '@shared/transcript/parse-srt'
@@ -45,24 +46,12 @@ export interface PlayerState {
   dispose(): void
 }
 
-/** 文件路径 → file:// URL（Windows 反斜杠归一化） */
-export function toFileUrl(path: string): string {
-  return new URL(`file:///${path.replace(/\\/g, '/')}`).href
-}
-
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 const clampRate = (rate: number): number =>
   Math.min(Math.max(Number.isFinite(rate) ? rate : 1, MIN_PLAYBACK_RATE), MAX_PLAYBACK_RATE)
 
 const clamp01 = (value: number): number => Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 1)
-
-/** 读取转写文本（渲染层无 fs；由 file:// URL 读取，正式导入通道在 Plan 2 T12 换成 IPC） */
-async function readTranscriptText(path: string): Promise<string> {
-  const response = await fetch(toFileUrl(path))
-  if (!response.ok) throw new Error(`transcript read failed: ${path}`)
-  return response.text()
-}
 
 /**
  * 播放器唯一真相源（Plan 2 §5.3/§5.4）。
@@ -81,7 +70,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     clock: null,
     playing: false,
     rate: 1,
-    volume: 0.8,
+    volume: 1,
     offsetMs: 0,
     displayMode: 'karaoke',
     fontSize: 32,
@@ -119,13 +108,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           canPlayType: (type) => audioEl.canPlayType(type),
           pcm: { decode: (p, rate) => window.aurora.media.decodePcm(p, rate) }
         })
-        const media: MediaSource = { path, url: toFileUrl(path), info }
+        const media: MediaSource = { path, url: toMediaUrl(path), info }
 
         detachClock = clock.subscribe((state) => {
           if (get().clock !== clock) return
           if (state.playing !== get().playing) set({ playing: state.playing })
         })
         clock.setRate(get().rate)
+        clock.setVolume(get().volume)
 
         set({
           media,
@@ -161,7 +151,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
       const ext = input.toLowerCase().split('.').pop() ?? ''
       try {
-        const text = await readTranscriptText(input)
+        const text = await window.aurora.transcript.read(input)
         const doc = ext === 'json' ? parseJson(text) : ext === 'vtt' ? parseVtt(text) : ext === 'srt' ? parseSrt(text) : null
         if (!doc) throw new Error(`unsupported transcript format: ${ext || '(none)'}`)
         set({ doc, error: null })
@@ -203,7 +193,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     setVolume(volume) {
-      set({ volume: clamp01(volume) })
+      const next = clamp01(volume)
+      get().clock?.setVolume(next)
+      set({ volume: next })
     },
 
     setOffset(offsetMs) {

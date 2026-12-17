@@ -45,6 +45,17 @@ export function bindMedia(ipc: IpcHandleLike, svc: MediaService): void {
   })
 }
 
+/** 读取文本文件的注入点（默认 node:fs/promises readFile；测试可替换） */
+export type ReadTextFile = (path: string, encoding: 'utf8') => Promise<string>
+
+/** transcript:read —— 读取转写文件全文；路径校验与媒体 IPC 一致（string + existsSync） */
+export function bindFiles(ipc: IpcHandleLike, readText: ReadTextFile): void {
+  ipc.handle(IPC.transcriptRead, (_event, path) => {
+    assertPath(path)
+    return readText(path, 'utf8')
+  })
+}
+
 const MEDIA_FILTERS = [
   { name: 'Audio', extensions: ['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac'] },
   { name: 'Video', extensions: ['mp4', 'webm', 'mov'] },

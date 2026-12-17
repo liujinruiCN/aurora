@@ -1,6 +1,19 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
 import type { AuroraApi } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
+
+// P11：app:openFile 是一次性广播，可能在页面订阅前到达（preload 先于 React 挂载，
+// 路由又是 lazy 加载）。无订阅者时先暂存，首个订阅者在注册后立即收到并清空。
+let pendingOpenFile: string | null = null
+const openFileSubs = new Set<(path: string) => void>()
+
+ipcRenderer.on(IPC.appOpenFile, (_event, path: string) => {
+  if (openFileSubs.size === 0) {
+    pendingOpenFile = path
+  } else {
+    openFileSubs.forEach((fn) => fn(path))
+  }
+})
 
 const api: AuroraApi = {
   settings: {
@@ -10,10 +23,14 @@ const api: AuroraApi = {
   app: {
     info: () => ipcRenderer.invoke(IPC.appInfo),
     onOpenFile: (cb) => {
-      const listener = (_event: IpcRendererEvent, path: string): void => cb(path)
-      ipcRenderer.on(IPC.appOpenFile, listener)
+      openFileSubs.add(cb)
+      if (pendingOpenFile !== null) {
+        const path = pendingOpenFile
+        pendingOpenFile = null
+        cb(path)
+      }
       return () => {
-        ipcRenderer.removeListener(IPC.appOpenFile, listener)
+        openFileSubs.delete(cb)
       }
     }
   },
@@ -22,6 +39,9 @@ const api: AuroraApi = {
     peaks: (path, buckets) => ipcRenderer.invoke(IPC.mediaPeaks, path, buckets),
     decodePcm: (path, targetSampleRate) =>
       ipcRenderer.invoke(IPC.mediaDecodePcm, path, targetSampleRate)
+  },
+  transcript: {
+    read: (path) => ipcRenderer.invoke(IPC.transcriptRead, path)
   },
   dialog: {
     open: (kind) => ipcRenderer.invoke(IPC.dialogOpen, kind)

@@ -80,4 +80,14 @@ describe('createMediaEngine (E1)', () => {
     expect(el.playbackRate).toBe(1.5)
     expect(el.defaultPlaybackRate).toBe(1.5)
   })
+
+  it('setVolume 作用于媒体元素音量，且 load 后沿用当前音量', async () => {
+    const engine = createMediaEngine({ createElement: () => el })
+    await engine.load({ path: info.path, url: 'file:///x/a.mp3', info })
+    engine.setVolume(0.4)
+    expect(el.volume).toBe(0.4)
+    // NaN → 1（clamp 规则）
+    engine.setVolume(Number.NaN)
+    expect(el.volume).toBe(1)
+  })
 })

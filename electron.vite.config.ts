@@ -13,7 +13,7 @@ const prodCspPlugin = (): Plugin => ({
   apply: 'build',
   transformIndexHtml(html) {
     const meta =
-      '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data:; font-src \'self\' data:; connect-src \'self\'">'
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data:; font-src \'self\' data:; connect-src \'self\'; media-src \'self\' aurora-media:">'
     return html.replace('<head>', `<head>\n    ${meta}`)
   }
 })
