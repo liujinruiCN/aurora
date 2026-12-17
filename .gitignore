@@ -11,3 +11,5 @@ resources/bin/*.exe
 resources/bin/whisper/
 resources/models/
 test/.tmp-*/
+dist/
+release/
