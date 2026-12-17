@@ -1,6 +1,10 @@
 import { app, BrowserWindow, ipcMain, session } from 'electron'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { bindApp, bindSettings } from './ipc'
+import { IPC } from '@shared/ipc'
+import { bindApp, bindMedia, bindSettings } from './ipc'
+import { resolveBinsDir } from './services/bins'
+import { createMediaService } from './services/media'
 import { createSettingsService } from './services/settings'
 
 // Dev/e2e only: let unpackaged runs point userData at a disposable temp dir (hermetic settings).
@@ -11,7 +15,7 @@ if (!app.isPackaged && process.env['AURORA_USER_DATA']) {
 
 const isDev = !!process.env['ELECTRON_RENDERER_URL']
 
-function createWindow(): void {
+function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -35,6 +39,7 @@ function createWindow(): void {
   } else {
     void win.loadFile(join(__dirname, '../renderer/index.html'))
   }
+  return win
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -49,6 +54,8 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
       isDev
     })
+    const binsDir = resolveBinsDir(app.isPackaged, app.getAppPath(), process.resourcesPath)
+    bindMedia(ipcMain, createMediaService(binsDir))
     if (!isDev) {
       session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
         cb({
@@ -61,7 +68,12 @@ if (!app.requestSingleInstanceLock()) {
         })
       })
     }
-    createWindow()
+    const win = createWindow()
+    // Dev/e2e only: open a media file passed via env once the renderer is ready.
+    const openFile = process.env['AURORA_OPEN_FILE']
+    if (!app.isPackaged && openFile && existsSync(openFile)) {
+      win.webContents.once('did-finish-load', () => win.webContents.send(IPC.appOpenFile, openFile))
+    }
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })

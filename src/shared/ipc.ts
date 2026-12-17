@@ -1,9 +1,15 @@
+import type { MediaInfo, PcmResult, PeaksResult } from './media'
 import type { AppSettings, DeepPartial } from './settings'
 
 export const IPC = {
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
-  appInfo: 'app:info'
+  appInfo: 'app:info',
+  appOpenFile: 'app:openFile',
+  mediaProbe: 'media:probe',
+  mediaPeaks: 'media:peaks',
+  mediaDecodePcm: 'media:decodePcm',
+  practiceReport: 'practice:report'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -22,5 +28,12 @@ export interface AuroraApi {
   }
   app: {
     info(): Promise<AppInfo>
+    /** 订阅「打开媒体文件」广播（含 AURORA_OPEN_FILE 启动参数），返回退订函数 */
+    onOpenFile(cb: (path: string) => void): () => void
+  }
+  media: {
+    probe(path: string): Promise<MediaInfo>
+    peaks(path: string, buckets?: number): Promise<PeaksResult>
+    decodePcm(path: string, targetSampleRate: number): Promise<PcmResult>
   }
 }

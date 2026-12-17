@@ -18,4 +18,11 @@ export interface PeaksResult {
   durationMs: number
 }
 
+/** decodePcm 结果：立体声（2 声道）交错 f32le PCM */
+export interface PcmResult {
+  sampleRate: number
+  channels: number
+  data: ArrayBuffer
+}
+
 export const DEFAULT_PEAKS_BUCKETS = 1200
