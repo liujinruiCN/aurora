@@ -1,0 +1,9 @@
+node_modules/
+out/
+dist/
+logs/
+*.log
+_refs/
+test-results/
+playwright-report/
+.superpowers/
