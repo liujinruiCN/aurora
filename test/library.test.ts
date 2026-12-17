@@ -7,6 +7,11 @@ import {
   type MaterialCategory,
   type RegisterResultInput
 } from '../src/main/services/library'
+import {
+  ALL_MATERIAL_CATEGORIES,
+  MATERIAL_CATEGORIES,
+  normalizeCategory
+} from '../src/shared/library'
 import type { TranscriptDoc } from '../src/shared/transcript'
 
 // 透传真实实现，仅包装 readFile 以便统计索引读取次数（冷启动并发去重断言）
@@ -172,14 +177,51 @@ describe('LibraryService', () => {
     expect((await svc.listMaterials())[0]!.category).toBe('other')
   })
 
-  it('setCategory 写入材料并可被新实例读取', async () => {
+  it('setCategory 写入新枚举并可被新实例读取', async () => {
     const svc = setup()
     const { material } = await svc.registerResult(input())
-    const updated = await svc.setCategory(material.id, 'lesson')
-    expect(updated.category).toBe('lesson')
+    const updated = await svc.setCategory(material.id, 'lesson-3')
+    expect(updated.category).toBe('lesson-3')
     const svc2 = createLibraryService(dir, { sha256: async (text) => `fp${text.length}` })
-    expect((await svc2.listMaterials())[0]!.category).toBe('lesson')
-    await expect(svc.setCategory('missing', 'pre')).rejects.toThrow()
+    expect((await svc2.listMaterials())[0]!.category).toBe('lesson-3')
+    await expect(svc.setCategory('missing', 'pre-house')).rejects.toThrow()
+  })
+
+  it('setCategory 接受旧值但归一化写入：lesson → other，pre → pre-intro', async () => {
+    const svc = setup()
+    const { material } = await svc.registerResult(input())
+    const asOther = await svc.setCategory(material.id, 'lesson')
+    expect(asOther.category).toBe('other')
+    const asPre = await svc.setCategory(material.id, 'pre')
+    expect(asPre.category).toBe('pre-intro')
+    // 落盘与重读都是新枚举（旧值不会被新写入使用）
+    const svc2 = createLibraryService(dir, { sha256: async (text) => `fp${text.length}` })
+    expect((await svc2.listMaterials())[0]!.category).toBe('pre-intro')
+  })
+
+  it('读取旧索引时映射分类（lesson → other、pre → pre-intro），未知分类丢弃', async () => {
+    await mkdir(join(dir, 'records'), { recursive: true })
+    await writeFile(
+      join(dir, 'records', 'index.json'),
+      JSON.stringify({
+        version: 1,
+        materials: [
+          { id: 'm1', category: 'lesson', title: 'old lesson', activeRecordId: 'r1' },
+          { id: 'm2', category: 'pre', title: 'old pre', activeRecordId: 'r2' },
+          { id: 'm3', category: 'lesson-4', title: 'new lesson', activeRecordId: 'r3' },
+          { id: 'm4', category: 'bogus', title: 'invalid', activeRecordId: 'r4' }
+        ],
+        records: []
+      }),
+      'utf8'
+    )
+    const svc = setup()
+    const materials = await svc.listMaterials()
+    expect(materials.map((material) => [material.id, material.category])).toEqual([
+      ['m1', 'other'],
+      ['m2', 'pre-intro'],
+      ['m3', 'lesson-4']
+    ])
   })
 
   it('relinkActive 把活动记录切回旧记录；未知记录报错', async () => {
@@ -226,5 +268,39 @@ describe('LibraryService', () => {
     expect(updated.wordCount).toBe(3)
     expect(await svc.getTranscript(record.id)).toEqual(nextDoc)
     await expect(svc.updateTranscript('missing', nextDoc)).rejects.toThrow()
+  })
+})
+
+describe('MaterialCategory 枚举与 normalizeCategory', () => {
+  it('新写入枚举 = 10 课文 + 4 pre + other（顺序即 UI 选项序）', () => {
+    expect(MATERIAL_CATEGORIES).toHaveLength(15)
+    expect(MATERIAL_CATEGORIES[0]).toBe('lesson-1')
+    expect(MATERIAL_CATEGORIES[9]).toBe('lesson-10')
+    expect(MATERIAL_CATEGORIES.slice(10, 14)).toEqual([
+      'pre-intro',
+      'pre-childhood',
+      'pre-traffic',
+      'pre-house'
+    ])
+    expect(MATERIAL_CATEGORIES[14]).toBe('other')
+  })
+
+  it('读取允许集合额外包含旧值 lesson / pre（只读兼容）', () => {
+    expect(ALL_MATERIAL_CATEGORIES).toContain('lesson')
+    expect(ALL_MATERIAL_CATEGORIES).toContain('pre')
+    expect(ALL_MATERIAL_CATEGORIES).toHaveLength(17)
+  })
+
+  it('normalizeCategory：旧值映射 lesson → other、pre → pre-intro', () => {
+    expect(normalizeCategory('lesson')).toBe('other')
+    expect(normalizeCategory('pre')).toBe('pre-intro')
+  })
+
+  it('normalizeCategory：新枚举原样返回，未知值回退 other', () => {
+    for (const category of MATERIAL_CATEGORIES) {
+      expect(normalizeCategory(category)).toBe(category)
+    }
+    expect(normalizeCategory('bogus')).toBe('other')
+    expect(normalizeCategory('')).toBe('other')
   })
 })

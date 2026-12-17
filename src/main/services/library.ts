@@ -9,6 +9,7 @@ import type {
   RegisterResult,
   SourceType
 } from '@shared/library'
+import { ALL_MATERIAL_CATEGORIES, normalizeCategory } from '@shared/library'
 import { textFingerprint } from '@shared/normalize'
 import type { TranscriptDoc } from '@shared/transcript'
 import { toJson } from '@shared/transcript/writer'
@@ -63,8 +64,6 @@ interface LibraryIndex {
   materials: MaterialEntry[]
   records: RecordEntry[]
 }
-
-const CATEGORIES: readonly MaterialCategory[] = ['lesson', 'pre', 'other']
 
 /** 默认 sha256：node:crypto 十六进制摘要 */
 async function nodeSha256(text: string): Promise<string> {
@@ -126,7 +125,7 @@ function isMaterialEntry(value: unknown): value is MaterialEntry {
   return (
     typeof value['id'] === 'string' &&
     typeof value['category'] === 'string' &&
-    CATEGORIES.includes(value['category'] as MaterialCategory) &&
+    ALL_MATERIAL_CATEGORIES.includes(value['category'] as MaterialCategory) &&
     typeof value['title'] === 'string' &&
     typeof value['activeRecordId'] === 'string'
   )
@@ -171,7 +170,10 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
     }
     return {
       version: 1,
-      materials: parsed['materials'].filter(isMaterialEntry),
+      // 旧值读取即归一化（R6）：lesson → other、pre → pre-intro，落盘在下一次写入时迁移
+      materials: parsed['materials']
+        .filter(isMaterialEntry)
+        .map((material) => ({ ...material, category: normalizeCategory(material.category) })),
       records: parsed['records'].filter(isRecordEntry)
     }
   }
@@ -290,12 +292,14 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
 
   function setCategory(materialId: string, category: MaterialCategory): Promise<MaterialEntry> {
     return exclusive(async () => {
-      // 运行时枚举校验：IPC 边界可能传入类型系统之外的任意值
-      if (!CATEGORIES.includes(category)) throw new Error('invalid category')
+      // 运行时枚举校验：IPC 边界可能传入类型系统之外的任意值；
+      // 旧值放行但归一化写入（R6：lesson → other、pre → pre-intro），新写入仅落新枚举
+      if (!ALL_MATERIAL_CATEGORIES.includes(category)) throw new Error('invalid category')
+      const normalized = normalizeCategory(category)
       const index = await load()
       const material = index.materials.find((item) => item.id === materialId)
       if (!material) throw new Error(`unknown material: ${materialId}`)
-      const updated: MaterialEntry = { ...material, category }
+      const updated: MaterialEntry = { ...material, category: normalized }
       await persist({
         ...index,
         materials: index.materials.map((item) => (item.id === materialId ? updated : item))

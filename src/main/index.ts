@@ -18,7 +18,8 @@ import {
   bindRecognitionReveal,
   bindSettings,
   bindStats,
-  bindTts
+  bindTts,
+  bindWeek
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createLibraryService } from './services/library'
@@ -34,6 +35,7 @@ import { createRecognitionService } from './services/recognition'
 import { createSettingsService } from './services/settings'
 import { createStatsService } from './services/stats'
 import { createTtsService } from './services/tts'
+import { createWeekService } from './services/week'
 
 const MEDIA_SCHEME = 'aurora-media'
 
@@ -112,12 +114,15 @@ if (!app.requestSingleInstanceLock()) {
     const modelsDir = app.isPackaged
       ? join(auroraDir, 'models')
       : join(app.getAppPath(), 'resources', 'models')
-    const library = createLibraryService(join(auroraDir, 'library'))
+    const libraryDir = join(auroraDir, 'library')
+    const library = createLibraryService(libraryDir)
     bindLibraryUpdate(ipcMain, library)
     // 记录页（T9）：list/getTranscript/setCategory/removeRecord/sourceStatus/revealSource
     bindLibraryQueries(ipcMain, { library, shell })
     // 学习活动聚合（Plan 4 T1）：仪表盘/日历/星罐共用 activity:summary
     bindStats(ipcMain, createStatsService({ library, practice }))
+    // 每周抽题（Plan 4 T2）：library/weekly.json（同周幂等，重抽覆盖）
+    bindWeek(ipcMain, createWeekService({ library, file: join(libraryDir, 'weekly.json') }))
     // 模型资产 list（T7 识别页引擎可用性提示；下载/导入留待设置页）
     bindModels(ipcMain, createModelManager(modelsDir))
     const recognition = createRecognitionService({

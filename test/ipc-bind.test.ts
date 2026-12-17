@@ -8,7 +8,8 @@ import {
   bindRecognition,
   bindRecognitionReveal,
   bindSettings,
-  bindTts
+  bindTts,
+  bindWeek
 } from '../src/main/ipc'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
@@ -312,11 +313,16 @@ describe('bindLibraryQueries（Plan 3 T9 记录页）', () => {
     await expect(ipc.invoke(IPC.libraryGetTranscript, null)).rejects.toThrow('invalid record id')
   })
 
-  it('setCategory 严格校验枚举；removeRecord 校验 id', async () => {
+  it('setCategory 严格校验枚举（新枚举与旧值均放行，未知拒绝）；removeRecord 校验 id', async () => {
     const ipc = fakeIpc()
     const library = fakeLibrary()
     bindLibraryQueries(ipc, { library: library as unknown as LibraryService, shell: { showItemInFolder: vi.fn() } })
 
+    await expect(
+      ipc.invoke(IPC.librarySetCategory, { materialId: 'mat-1', category: 'lesson-5' })
+    ).resolves.toEqual({ id: 'mat-1', category: 'lesson-5' })
+    expect(library.setCategory).toHaveBeenCalledWith('mat-1', 'lesson-5')
+    // 旧值在 IPC 边界放行，由服务归一化（lesson → other、pre → pre-intro）
     await expect(
       ipc.invoke(IPC.librarySetCategory, { materialId: 'mat-1', category: 'lesson' })
     ).resolves.toEqual({ id: 'mat-1', category: 'lesson' })
@@ -478,5 +484,22 @@ describe('bindTts', () => {
     ).rejects.toThrow('invalid tts title')
     await expect(ipc.invoke(IPC.ttsSynthesize, null)).rejects.toThrow('invalid tts text')
     expect(service.synthesize).not.toHaveBeenCalled()
+  })
+})
+
+describe('bindWeek（Plan 4 T2 每周抽题）', () => {
+  it('week:get / week:redraw 直通服务并带出结果', async () => {
+    const ipc = fakeIpc()
+    const set = { week: '2026-W51', lessons: ['l1', 'l2'], pre: 'p-intro', createdAt: 1 }
+    const svc = {
+      get: vi.fn(async () => set),
+      redraw: vi.fn(async () => ({ ...set, createdAt: 2 }))
+    }
+    bindWeek(ipc, svc)
+
+    expect(await ipc.invoke(IPC.weekGet)).toEqual(set)
+    expect(svc.get).toHaveBeenCalledTimes(1)
+    expect(await ipc.invoke(IPC.weekRedraw)).toEqual({ ...set, createdAt: 2 })
+    expect(svc.redraw).toHaveBeenCalledTimes(1)
   })
 })

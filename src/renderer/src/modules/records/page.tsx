@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
+import type { TFunction } from 'i18next'
 import { FolderOpen, Play, Trash, X } from '@phosphor-icons/react'
+import { MATERIAL_CATEGORIES, normalizeCategory } from '@shared/library'
 import type { MaterialCategory, RecordEntry } from '@shared/library'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
@@ -17,12 +19,24 @@ import {
   type RecordRow
 } from '../../state/records'
 
-const CATEGORIES: readonly MaterialCategory[] = ['lesson', 'pre', 'other']
+const PRE_LABEL_KEYS = {
+  'pre-intro': 'records.categoryPreIntro',
+  'pre-childhood': 'records.categoryPreChildhood',
+  'pre-traffic': 'records.categoryPreTraffic',
+  'pre-house': 'records.categoryPreHouse'
+} as const
 
-const CATEGORY_LABEL_KEY: Record<MaterialCategory, string> = {
-  lesson: 'records.categoryLesson',
-  pre: 'records.categoryPre',
-  other: 'records.categoryOther'
+/**
+ * 分类下拉选项文案（Plan 4 T2）：课文 N / Pre · 主题 / 未分类。
+ * 入参是新写入枚举；旧值在渲染前已由 normalizeCategory 映射（R6）。
+ */
+function categoryLabel(t: TFunction, category: string): string {
+  if (category === 'other') return t('records.categoryOther')
+  if (category.startsWith('lesson-')) {
+    return t('records.categoryLessonN', { n: category.slice('lesson-'.length) })
+  }
+  const key = PRE_LABEL_KEYS[category as keyof typeof PRE_LABEL_KEYS]
+  return key ? t(key) : t('records.categoryOther')
 }
 
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -103,14 +117,14 @@ function RecordRowItem({
         <select
           data-testid="record-category"
           aria-label={t('records.categoryLabel')}
-          value={material?.category ?? 'other'}
+          value={material === null ? 'other' : normalizeCategory(material.category)}
           disabled={material === null}
           onChange={(event) => onCategory(event.target.value as MaterialCategory)}
           className="h-7 rounded-[8px] border border-line bg-surface-1 px-2 text-[11px] text-primary outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50"
         >
-          {CATEGORIES.map((category) => (
+          {MATERIAL_CATEGORIES.map((category) => (
             <option key={category} value={category}>
-              {t(CATEGORY_LABEL_KEY[category])}
+              {categoryLabel(t, category)}
             </option>
           ))}
         </select>

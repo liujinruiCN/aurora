@@ -7,6 +7,7 @@ import type { MaterialCategory, LibrarySnapshot, MaterialEntry, RecordEntry } fr
 import type { ModelStatus } from './models'
 import type { TranscriptDoc } from './transcript'
 import type { TtsSynthesizeInput, TtsSynthesizeResult } from './tts'
+import type { WeekSet } from './weekset'
 
 export const IPC = {
   settingsGet: 'settings:get',
@@ -38,7 +39,10 @@ export const IPC = {
   ttsSynthesize: 'tts:synthesize',
   modelsList: 'models:list',
   /** 学习活动聚合视图（Plan 4 T1）：仪表盘/日历/星罐共用，服务内 2s 缓存 */
-  activitySummary: 'activity:summary'
+  activitySummary: 'activity:summary',
+  /** 每周抽题（Plan 4 T2）：同周幂等读取 / 覆盖重抽 */
+  weekGet: 'week:get',
+  weekRedraw: 'week:redraw'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -137,5 +141,11 @@ export interface AuroraApi {
   activity: {
     /** 学习活动聚合（日明细 + 总量 + 连续天数），由主进程现算并短缓存 */
     summary(): Promise<ActivitySummary>
+  }
+  week: {
+    /** 本周抽题结果（首次读取即抽并持久化；同周幂等） */
+    get(): Promise<WeekSet>
+    /** 重抽本周任务并覆盖已存结果 */
+    redraw(): Promise<WeekSet>
   }
 }

@@ -90,6 +90,10 @@ const api: AuroraApi = {
   },
   activity: {
     summary: () => ipcRenderer.invoke(IPC.activitySummary)
+  },
+  week: {
+    get: () => ipcRenderer.invoke(IPC.weekGet),
+    redraw: () => ipcRenderer.invoke(IPC.weekRedraw)
   }
 }
 

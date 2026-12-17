@@ -73,7 +73,7 @@ function makeFixtures(): { records: RecordEntry[]; materials: MaterialEntry[] } 
     ],
     materials: [
       { id: 'mat-1', category: 'other', title: 'Intro', activeRecordId: 'rec-2' },
-      { id: 'mat-2', category: 'lesson', title: 'Solo talk', activeRecordId: 'rec-3' }
+      { id: 'mat-2', category: 'lesson-3', title: 'Solo talk', activeRecordId: 'rec-3' }
     ]
   }
 }
@@ -234,16 +234,63 @@ describe('RecordsPage 操作', () => {
     const select = within(rows[0]!).getByTestId('record-category')
     expect(select).toHaveValue('other')
 
-    fireEvent.change(select, { target: { value: 'lesson' } })
-    await waitFor(() => expect(aurora.library.setCategory).toHaveBeenCalledWith('mat-1', 'lesson'))
+    fireEvent.change(select, { target: { value: 'lesson-3' } })
+    await waitFor(() =>
+      expect(aurora.library.setCategory).toHaveBeenCalledWith('mat-1', 'lesson-3')
+    )
     await waitFor(() => {
       for (const row of screen.getAllByTestId('record-row')) {
         const element = within(row).queryByTestId('record-category')
         if (row.getAttribute('data-record-id') === 'rec-1' || row.getAttribute('data-record-id') === 'rec-2') {
-          expect(element).toHaveValue('lesson')
+          expect(element).toHaveValue('lesson-3')
         }
       }
     })
+  })
+
+  it('分类下拉渲染新枚举：10 课文 + 4 pre + 未分类（旧值不再作为选项）', async () => {
+    const rows = await renderLoaded()
+    const select = within(rows[0]!).getByTestId('record-category') as HTMLSelectElement
+    const values = Array.from(select.querySelectorAll('option')).map((option) => option.value)
+    expect(values).toEqual([
+      'lesson-1',
+      'lesson-2',
+      'lesson-3',
+      'lesson-4',
+      'lesson-5',
+      'lesson-6',
+      'lesson-7',
+      'lesson-8',
+      'lesson-9',
+      'lesson-10',
+      'pre-intro',
+      'pre-childhood',
+      'pre-traffic',
+      'pre-house',
+      'other'
+    ])
+    const labels = Array.from(select.querySelectorAll('option')).map((option) => option.textContent)
+    expect(labels[0]).toBe('课文 1')
+    expect(labels[9]).toBe('课文 10')
+    expect(labels[10]).toBe('Pre · 自我介绍')
+    expect(labels[14]).toBe('未分类')
+  })
+
+  it('旧分类值读取映射：lesson 显示未分类(other)，pre 显示 pre-intro', async () => {
+    const aurora = stubAurora()
+    const fixtures = makeFixtures()
+    fixtures.materials[0] = { ...fixtures.materials[0]!, category: 'lesson' }
+    fixtures.materials[1] = { ...fixtures.materials[1]!, category: 'pre' }
+    aurora.library.list.mockResolvedValueOnce({
+      records: fixtures.records,
+      materials: fixtures.materials
+    })
+
+    const rows = await renderLoaded()
+    // mat-1（rec-1/rec-2）旧 lesson → other；mat-2（rec-3）旧 pre → pre-intro
+    expect(within(rows[0]!).getByTestId('record-category')).toHaveValue('other')
+    expect(within(rows[1]!).getByTestId('record-category')).toHaveValue('other')
+    expect(within(rows[2]!).getByTestId('record-category')).toHaveValue('pre-intro')
   })
 
   it('进入：getTranscript → handoffToTeleprompter → 跳转提词器', async () => {

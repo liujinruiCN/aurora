@@ -13,14 +13,16 @@ import type { OutputFormat, RecognitionOptions } from '@shared/recognition'
 import { OUTPUT_FORMATS } from '@shared/recognition'
 import type { TranscriptDoc } from '@shared/transcript'
 import { parseJson } from '@shared/transcript/parse-json'
-import type { MaterialCategory } from '@shared/library'
+import { ALL_MATERIAL_CATEGORIES, type MaterialCategory } from '@shared/library'
 import { TTS_LANGUAGES } from '@shared/tts'
+import type { WeekSet } from '@shared/weekset'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
 import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
 import type { SettingsService } from './services/settings'
 import type { StatsService } from './services/stats'
+import type { WeekService } from './services/week'
 import { sha256File, type TtsService } from './services/tts'
 
 export type IpcHandleLike = {
@@ -265,10 +267,9 @@ export function bindLibraryUpdate(ipc: IpcHandleLike, library: LibraryService): 
   })
 }
 
-const MATERIAL_CATEGORIES: readonly MaterialCategory[] = ['lesson', 'pre', 'other']
-
 function isMaterialCategory(value: unknown): value is MaterialCategory {
-  return typeof value === 'string' && (MATERIAL_CATEGORIES as readonly string[]).includes(value)
+  // 放行新枚举 + 旧值（旧值由 LibraryService.setCategory 归一化，R6）
+  return typeof value === 'string' && (ALL_MATERIAL_CATEGORIES as readonly string[]).includes(value)
 }
 
 /** 从对象 payload 中取非空字符串字段（IPC 边界可能收到任意值） */
@@ -338,6 +339,15 @@ export function bindModels(ipc: IpcHandleLike, models: ModelLister): void {
 /** activity:summary —— 学习活动聚合视图（Plan 4 T1，服务内 2s 缓存） */
 export function bindStats(ipc: IpcHandleLike, svc: StatsService): void {
   ipc.handle(IPC.activitySummary, () => svc.summary())
+}
+
+/**
+ * week:get / week:redraw —— 每周抽题（Plan 4 T2）：
+ * get 同周幂等（首次即抽并持久化），redraw 覆盖重抽；材料不足由结果缺口表达，绝不抛错。
+ */
+export function bindWeek(ipc: IpcHandleLike, svc: WeekService): void {
+  ipc.handle(IPC.weekGet, (): Promise<WeekSet> => svc.get())
+  ipc.handle(IPC.weekRedraw, (): Promise<WeekSet> => svc.redraw())
 }
 
 const TTS_MAX_TEXT_CHARS = 20000

@@ -1,7 +1,62 @@
 import type { TranscriptDoc } from './transcript'
 
-/** 材料分类（记录页手动标注） */
-export type MaterialCategory = 'lesson' | 'pre' | 'other'
+/** 课文分类（10 篇，抽题池） */
+export const LESSON_CATEGORIES = [
+  'lesson-1',
+  'lesson-2',
+  'lesson-3',
+  'lesson-4',
+  'lesson-5',
+  'lesson-6',
+  'lesson-7',
+  'lesson-8',
+  'lesson-9',
+  'lesson-10'
+] as const
+
+/** Pre 分类（4 篇：自我介绍 / 童年 / 交通 / 理想房屋，抽题池） */
+export const PRE_CATEGORIES = [
+  'pre-intro',
+  'pre-childhood',
+  'pre-traffic',
+  'pre-house'
+] as const
+
+/** 只读兼容旧值（Plan 3 数据）：读取合法、新写入不得使用 */
+export type LegacyMaterialCategory = 'lesson' | 'pre'
+
+/** 材料分类（记录页手动标注）；旧值 'lesson' / 'pre' 保留为只读兼容 */
+export type MaterialCategory =
+  | (typeof LESSON_CATEGORIES)[number]
+  | (typeof PRE_CATEGORIES)[number]
+  | 'other'
+  | LegacyMaterialCategory
+
+/** 新写入允许的分类枚举（记录页下拉选项；不含旧值） */
+export const MATERIAL_CATEGORIES: readonly MaterialCategory[] = [
+  ...LESSON_CATEGORIES,
+  ...PRE_CATEGORIES,
+  'other'
+]
+
+/** 读取 / IPC 校验允许集合：新枚举 + 旧值（旧值经 normalizeCategory 归一化） */
+export const ALL_MATERIAL_CATEGORIES: readonly MaterialCategory[] = [
+  ...MATERIAL_CATEGORIES,
+  'lesson',
+  'pre'
+]
+
+/**
+ * 分类归一化（Ruling R6）：旧值映射 lesson → other、pre → pre-intro；
+ * 新枚举原样返回；未知值回退 other（绝不抛错）。
+ */
+export function normalizeCategory(raw: string): MaterialCategory {
+  if (raw === 'lesson') return 'other'
+  if (raw === 'pre') return 'pre-intro'
+  return (MATERIAL_CATEGORIES as readonly string[]).includes(raw)
+    ? (raw as MaterialCategory)
+    : 'other'
+}
 
 /** 识别来源类型；Plan 4 可扩展（如 pdf） */
 export type SourceType = 'audio' | 'video' | 'image' | 'text' | 'tts'
