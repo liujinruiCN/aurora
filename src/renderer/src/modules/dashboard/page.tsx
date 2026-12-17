@@ -16,10 +16,10 @@ import { WeekSetCard } from './components/week-set-card'
 const RECENT_LIMIT = 3
 
 /**
- * 仪表盘（Plan 4 T3）：真实数据接线。
+ * 仪表盘（Plan 4 T3，T5 星罐 3D 化）：
  * - 统计卡/星罐/日历全部读 `activity:summary`（挂载 + 60s + 回到可见时刷新）；
  * - 最近活动取 `library:list` 中 createdAt 倒序前 3 条（装饰性数据，失败保持空态）；
- * - 星罐在 T5 3D 化之前先用 2D 占位，但点数已是真实积分。
+ * - 星罐卡内是 3D 折纸星玻璃罐（small；无 WebGL 自动降级为静态罐 + 真实点数）。
  */
 export default function DashboardPage(): React.JSX.Element {
   const { t } = useTranslation()

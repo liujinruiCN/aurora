@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Star } from '@phosphor-icons/react'
 import type { DayActivity } from '@shared/activity'
 import type { RecordEntry } from '@shared/library'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
 import { HeatmapFull } from '../../components/charts/heatmap-full'
+import { Jar3D } from '../../components/star-jar/jar3d'
 import { handoffToTeleprompter } from '../../lib/handoff'
 import { toDateKey } from '../../lib/heatmap'
 import { cn } from '../../lib/cn'
@@ -118,8 +118,8 @@ function MonthCalendar({
 }
 
 /**
- * 学习日历页（Plan 4 T4）：
- * - 顶部左侧大星罐槽位（T5 换成 Jar3D；先展示真实积分）+ 右侧当月迷你月历；
+ * 学习日历页（Plan 4 T4/T5）：
+ * - 顶部左侧大星罐 3D 主展示（Jar3D，无 WebGL 降级为静态罐 + 真实积分）+ 右侧当月迷你月历；
  * - 年热力图读 `stats.days`（识别+练习五档热色），点格切换选中日；
  * - 下方选中日详情卡：识别/练习计数 + 当日本地日 records 迷你列表
  *   （`library:list` 一次加载后按 createdAt 本地日过滤），行内「进入」复用共享 handoff；
@@ -188,17 +188,21 @@ export default function CalendarPage(): React.JSX.Element {
       </h2>
 
       <div className="grid grid-cols-[1fr_360px] gap-5">
-        {/* T5 大星罐：先按 320px 槽位占位，展示真实积分 */}
+        {/* T5 大星罐主展示：3D 折纸星玻璃罐（无 WebGL 自动降级为静态罐 + 点数） */}
         <Card
           data-testid="jar-slot"
           data-points={points}
-          className="flex h-80 flex-col items-center justify-center gap-2"
+          className="relative flex h-80 flex-col items-center justify-center"
         >
-          <Star size={30} className="text-accent" />
-          <span data-testid="jar-points" className="text-4xl font-bold tabular-nums text-primary">
-            {points}
-          </span>
-          <span className="text-[11px] text-faint">{t('calendar.points')}</span>
+          <div className="absolute inset-0 p-3">
+            <Jar3D points={points} size="lg" active />
+          </div>
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex items-baseline justify-center gap-1.5">
+            <span data-testid="jar-points" className="text-2xl font-bold tabular-nums text-primary">
+              {points}
+            </span>
+            <span className="text-[11px] text-faint">{t('calendar.points')}</span>
+          </div>
         </Card>
 
         <MonthCalendar
