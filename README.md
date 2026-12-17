@@ -13,7 +13,7 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 | `npm run typecheck` | 三套 tsconfig（node / web / test）类型检查 |
 | `npm test` | 单元与组件测试（vitest；whisper 真实 IT 默认 skip） |
 | `npm run test:whisper` | whisper-cli 真实集成测试（需已获取 whisper 二进制与模型；缺失时用例内部跳过） |
-| `npm run test:e2e` | `build` + Playwright 端到端（smoke / teleprompter / recognize / activity 四个 spec；需 `resources/bin` 已有 ffmpeg/ffprobe） |
+| `npm run test:e2e` | `build` + Playwright 端到端（smoke / teleprompter / recognize / activity / journey 五个 spec；需 `resources/bin` 已有 ffmpeg/ffprobe） |
 | `npm run dist:dir` | `build` + electron-builder 解包产物 → `release/win-unpacked/`（快速环，不出安装包） |
 | `npm run dist` | `build` + electron-builder NSIS x64 安装包 → `release/` |
 | `npm run verify:package` | 打包态验收（静态部件检查 + 启动 CDP 探针 + 真实 OCR 冒烟） |
@@ -35,6 +35,7 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 
 `npm run dist` 先用 electron-vite 构建，再由 electron-builder 产出 NSIS 安装包（appId `dev.aurora.app`，`oneClick=false` + 可选安装目录）：
 
+- 安装与使用（安装包）：双击 `release/Aurora Setup 0.1.0.exe` → 选择安装目录（默认当前用户，无需管理员）→ 开始菜单 / 桌面快捷方式启动；首次启动自动播种随包模型，装完即离线可用 whisper 识别与 OCR（SenseVoice / MeloTTS / paraformer 在「设置 → 模型管理」按需下载）。
 - 产物：安装包与解包目录都在 `release/`（`release/win-unpacked/` 为可运行目录，安装包为 `release/Aurora Setup 0.1.0.exe`）；均已 gitignore，不进仓库。
 - 快速环：`npm run dist:dir` 只产出 `release/win-unpacked/`，适合迭代验收（不出安装包）。
 - 打包态验收：`npm run verify:package`（`scripts/verify-package.mjs`）——
@@ -75,6 +76,9 @@ OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo
 
 ## 已知限制
 
-- sherpa ASR（SenseVoice / Paraformer）解码已在 worker 线程执行（`sherpa-asr-worker.mjs`，主线程只做 IPC/结果转发，不再同步推理）；单次识别超时上限 120s，超时或 worker 崩溃按错误上报（不静默），超长音频建议先用媒体工具箱裁剪。
+- 播放引擎选择：容器/编码在 E1 白名单（mp3/wav/flac/ogg/opus/m4a/mp4/webm/mov/aac 且 Chromium 可解码）时走 HTMLMediaElement（E1，倍速保持不变调）；ape/wma/mkv/avi 等白名单外或未知编码回退 E2 PCM 变调速（SoXR 重采样）——E2 倍速播放会**变调**（无音高保持），提词器标题旁显示引擎提示徽标。
+- sherpa ASR（SenseVoice / Paraformer）不输出精确词级时间：段落/词级时间轴为按段近似分配（近似对齐），卡拉 OK 高亮据此近似渲染，可用舞台词编辑微调词边界。
+- sherpa ASR 解码已在 worker 线程执行（`sherpa-asr-worker.mjs`，主线程只做 IPC/结果转发，不再同步推理）；单次识别超时上限 120s，超时或 worker 崩溃按错误上报（不静默），超长音频建议先用媒体工具箱裁剪。
+- `paraformer-zh` 为可选引擎（归档约 950MB，默认不随包、不自动下载）：需在设置页「模型管理」下载或 `fetch-models.mjs paraformer-zh` 获取；未安装时识别页引擎下拉项禁用并提示原因。
 - 不支持 WASAPI 独占「位完美」输出：采用共享模式 + SoXR 高质量重采样（设计上的非目标）。
-- e2e 依赖 `resources/bin` 中已获取的 ffmpeg/ffprobe（teleprompter spec 现场用 ffmpeg 生成测试 wav，播放前探测依赖 ffprobe）；whisper 真实 IT 依赖 whisper-cli 与 ggml-base.bin，缺失时相应用例跳过或失败。
+- e2e 依赖 `resources/bin` 中已获取的 ffmpeg/ffprobe（teleprompter / journey spec 现场用 ffmpeg 生成测试 wav，播放前探测依赖 ffprobe）；whisper 真实 IT 依赖 whisper-cli 与 ggml-base.bin，缺失时相应用例跳过或失败。
