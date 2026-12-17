@@ -14,7 +14,8 @@ export function TopBar(): React.JSX.Element {
 
   return (
     <header
-      className="flex h-11 shrink-0 items-center justify-between border-b border-line px-5"
+      // pr-[150px] keeps controls clear of the native caption buttons (titleBarOverlay) drawn at the top-right
+      className="flex h-11 shrink-0 items-center justify-between border-b border-line pl-5 pr-[150px]"
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
       <h1 className="text-[13px] font-semibold tracking-wide text-primary">

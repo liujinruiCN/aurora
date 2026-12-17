@@ -40,6 +40,7 @@ export function Sidebar(): React.JSX.Element {
               <NavLink
                 to={manifest.route}
                 end={manifest.route === '/'}
+                aria-label={t(manifest.titleKey)}
                 data-testid={`nav-${manifest.id}`}
                 className={({ isActive }) =>
                   cn(
