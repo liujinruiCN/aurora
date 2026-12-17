@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { MediaInfo } from '@shared/media'
 import { toMediaUrl } from '@shared/media-url'
 import type { TranscriptDoc } from '@shared/transcript'
+import { interpolateWords } from '@shared/transcript/interpolate'
 import { parseJson } from '@shared/transcript/parse-json'
 import { parseSrt } from '@shared/transcript/parse-srt'
 import { parseVtt } from '@shared/transcript/parse-vtt'
@@ -31,6 +32,8 @@ export interface PlayerState {
   loading: boolean
   error: string | null
   engineNote: 'pcm-varispeed' | null
+  /** 练习完成闪示：练习上报完成（≥80%）后置 true，页面展示 3s 内联徽标后清除。 */
+  practiceFlash: boolean
 
   /** 打开媒体：probe → peaks → createClock → 触发 load（不阻塞等待元数据） */
   openFile(path: string): Promise<void>
@@ -49,6 +52,8 @@ export interface PlayerState {
   /** 选中/清空词编辑目标；null 关闭编辑器。 */
   selectWord(wordIndex: number | null): void
   attachTranscriptDoc(doc: TranscriptDoc): void
+  flashPractice(): void
+  clearPracticeFlash(): void
   clearError(): void
   dispose(): void
 }
@@ -87,6 +92,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     loading: false,
     error: null,
     engineNote: null,
+    practiceFlash: false,
 
     async openFile(path) {
       const generation = ++openGeneration
@@ -154,16 +160,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     async openTranscript(input) {
+      // P14：所有导入入口的唯一收口——解析后统一补伪词级时间（interpolateWords 对
+      // 已有词的 segment 原样透传，json 保留原词，srt/vtt 获得按字符比例的伪词）。
       if (typeof input !== 'string') {
-        set({ doc: input, error: null, selectedWordIndex: null })
+        set({ doc: interpolateWords(input), error: null, selectedWordIndex: null })
         return
       }
       const ext = input.toLowerCase().split('.').pop() ?? ''
       try {
         const text = await window.aurora.transcript.read(input)
-        const doc = ext === 'json' ? parseJson(text) : ext === 'vtt' ? parseVtt(text) : ext === 'srt' ? parseSrt(text) : null
-        if (!doc) throw new Error(`unsupported transcript format: ${ext || '(none)'}`)
-        set({ doc, error: null, selectedWordIndex: null })
+        const parsed = ext === 'json' ? parseJson(text) : ext === 'vtt' ? parseVtt(text) : ext === 'srt' ? parseSrt(text) : null
+        if (!parsed) throw new Error(`unsupported transcript format: ${ext || '(none)'}`)
+        set({ doc: interpolateWords(parsed), error: null, selectedWordIndex: null })
       } catch (err) {
         set({ error: errorMessage(err) })
       }
@@ -236,6 +244,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     attachTranscriptDoc(doc) {
       // 换文档后旧索引失效，选中态一并清空（编辑器随之关闭）
       set({ doc, selectedWordIndex: null })
+    },
+
+    flashPractice() {
+      set({ practiceFlash: true })
+    },
+
+    clearPracticeFlash() {
+      set({ practiceFlash: false })
     },
 
     clearError() {

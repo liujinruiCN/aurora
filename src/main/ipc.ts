@@ -1,8 +1,15 @@
 import { existsSync } from 'node:fs'
-import type { OpenDialogOptions, OpenDialogReturnValue } from 'electron'
+import type {
+  OpenDialogOptions,
+  OpenDialogReturnValue,
+  SaveDialogOptions,
+  SaveDialogReturnValue
+} from 'electron'
 import type { AppInfo } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
+import type { PracticeReportInput } from '@shared/practice'
 import type { MediaService } from './services/media'
+import type { PracticeService } from './services/practice'
 import type { SettingsService } from './services/settings'
 
 export type IpcHandleLike = {
@@ -80,5 +87,73 @@ export function bindDialog(ipc: IpcHandleLike, dialog: DialogLike): void {
       filters
     })
     return result.canceled ? [] : result.filePaths
+  })
+}
+
+/** 保存对话框的最小结构（便于注入桩） */
+export interface SaveDialogLike {
+  showSaveDialog(options: SaveDialogOptions): Promise<SaveDialogReturnValue>
+}
+
+export interface SaveDialogDeps {
+  /** app.isPackaged —— 打包后测试钩子一律失效 */
+  isPackaged: boolean
+  /** 测试钩子：未打包且非空时跳过对话框，直接写入该路径 */
+  testPath: string | undefined
+  dialog: SaveDialogLike
+  writeText: (path: string, content: string) => Promise<void>
+}
+
+const SAVE_FILTERS = [
+  { name: 'Subtitles', extensions: ['srt', 'vtt'] },
+  { name: 'JSON', extensions: ['json'] },
+  { name: 'Text', extensions: ['txt'] },
+  { name: 'All Files', extensions: ['*'] }
+]
+
+/**
+ * dialog:save —— 导出文本文件：生产走 showSaveDialog + writeFile(utf8)；
+ * 未打包且设置 AURORA_DIALOG_SAVE_PATH 时短路到该路径（e2e 测试钩子，无对话框）。
+ * 取消返回 null，成功返回实际保存路径。
+ */
+export function bindDialogSave(ipc: IpcHandleLike, deps: SaveDialogDeps): void {
+  ipc.handle(IPC.dialogSave, async (_event, payload) => {
+    const raw = (payload ?? {}) as Partial<{ defaultName: unknown; content: unknown }>
+    const defaultName = raw.defaultName
+    const content = raw.content
+    if (typeof defaultName !== 'string' || defaultName.length === 0 || typeof content !== 'string') {
+      throw new Error('invalid save payload')
+    }
+    let target: string
+    if (!deps.isPackaged && deps.testPath) {
+      target = deps.testPath
+    } else {
+      const result = await deps.dialog.showSaveDialog({
+        defaultPath: defaultName,
+        filters: SAVE_FILTERS
+      })
+      if (result.canceled || !result.filePath) return null
+      target = result.filePath
+    }
+    await deps.writeText(target, content)
+    return target
+  })
+}
+
+/** practice:report —— 练习上报；payload 校验后交给服务持久化 */
+export function bindPractice(ipc: IpcHandleLike, svc: PracticeService): void {
+  ipc.handle(IPC.practiceReport, (_event, payload) => {
+    const raw = (payload ?? {}) as Partial<Record<keyof PracticeReportInput, unknown>>
+    const { mediaPath, listenedMs, durationMs } = raw
+    if (typeof mediaPath !== 'string' || mediaPath.length === 0) {
+      throw new Error('invalid practice payload')
+    }
+    if (typeof listenedMs !== 'number' || !Number.isFinite(listenedMs) || listenedMs < 0) {
+      throw new Error('invalid practice payload')
+    }
+    if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) {
+      throw new Error('invalid practice payload')
+    }
+    return svc.report({ mediaPath, listenedMs, durationMs })
   })
 }

@@ -44,7 +44,11 @@ const api: AuroraApi = {
     read: (path) => ipcRenderer.invoke(IPC.transcriptRead, path)
   },
   dialog: {
-    open: (kind) => ipcRenderer.invoke(IPC.dialogOpen, kind)
+    open: (kind) => ipcRenderer.invoke(IPC.dialogOpen, kind),
+    save: (payload) => ipcRenderer.invoke(IPC.dialogSave, payload)
+  },
+  practice: {
+    report: (input) => ipcRenderer.invoke(IPC.practiceReport, input)
   }
 }
 

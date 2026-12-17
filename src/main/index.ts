@@ -1,12 +1,21 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
 import { fromMediaUrl } from '@shared/media-url'
-import { bindApp, bindDialog, bindFiles, bindMedia, bindSettings } from './ipc'
+import {
+  bindApp,
+  bindDialog,
+  bindDialogSave,
+  bindFiles,
+  bindMedia,
+  bindPractice,
+  bindSettings
+} from './ipc'
 import { resolveBinsDir } from './services/bins'
 import { createMediaService } from './services/media'
+import { createPracticeService } from './services/practice'
 import { createSettingsService } from './services/settings'
 
 const MEDIA_SCHEME = 'aurora-media'
@@ -59,8 +68,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.whenReady().then(() => {
-    const settings = createSettingsService(join(app.getPath('userData'), 'aurora'))
+    const auroraDir = join(app.getPath('userData'), 'aurora')
+    const settings = createSettingsService(auroraDir)
     bindSettings(ipcMain, settings)
+    bindPractice(ipcMain, createPracticeService(auroraDir))
     bindApp(ipcMain, {
       name: 'Aurora',
       version: app.getVersion(),
@@ -71,6 +82,12 @@ if (!app.requestSingleInstanceLock()) {
     bindMedia(ipcMain, createMediaService(binsDir))
     bindFiles(ipcMain, (path, encoding) => readFile(path, encoding))
     bindDialog(ipcMain, dialog)
+    bindDialogSave(ipcMain, {
+      isPackaged: app.isPackaged,
+      testPath: process.env['AURORA_DIALOG_SAVE_PATH'],
+      dialog,
+      writeText: (path, content) => writeFile(path, content, 'utf8')
+    })
     // 自定义媒体协议：aurora-media://file/<encodeURIComponent(path)> → 本地文件。
     // 测试/热重启下可能已注册，守卫后静默跳过。
     try {

@@ -10,7 +10,9 @@ import { Waveform } from '../../components/player/waveform'
 import { cn } from '../../lib/cn'
 import { DisplayBar } from '../../components/teleprompter/display-bar'
 import { CalibrationBar } from '../../components/teleprompter/calibration-bar'
+import { ImportExport } from '../../components/teleprompter/import-export'
 import { TeleprompterStage } from '../../components/teleprompter/stage'
+import { usePracticeTracker } from '../../lib/teleprompter/use-practice'
 import { usePlayerStore } from '../../state/player'
 
 function baseName(path: string): string {
@@ -18,13 +20,38 @@ function baseName(path: string): string {
   return segments[segments.length - 1] ?? path
 }
 
-/** 提词器页面壳：空态 = 拖放/打开媒体；已加载态 = 文件名 + 波形 + 传输控件 + 占位舞台（T9 换成卡拉 OK 舞台） */
+/** 练习完成徽标的展示时长（毫秒）。 */
+const PRACTICE_FLASH_MS = 3000
+
+/** 提词器页面壳：空态 = 拖放/打开媒体；已加载态 = 文件名 + 波形 + 传输控件 + 显示控制 + 导入导出 + 舞台 */
 export default function TeleprompterPage(): React.JSX.Element {
   const { t } = useTranslation()
   const player = usePlayerStore()
-  const { media, info, peaks, clock, playing, rate, volume, loading, error, engineNote, focusMode } =
-    player
+  const {
+    media,
+    info,
+    peaks,
+    clock,
+    playing,
+    rate,
+    volume,
+    loading,
+    error,
+    engineNote,
+    focusMode,
+    practiceFlash
+  } = player
   const [dragOver, setDragOver] = useState(false)
+
+  // 练习追踪：播放累计 → 暂停/换歌/卸载时上报；完成时置 practiceFlash
+  usePracticeTracker()
+
+  // 练习完成徽标：展示 3s 后自清（定时器卸载时清理）
+  useEffect(() => {
+    if (!practiceFlash) return
+    const timer = setTimeout(() => usePlayerStore.getState().clearPracticeFlash(), PRACTICE_FLASH_MS)
+    return () => clearTimeout(timer)
+  }, [practiceFlash])
 
   // AURORA_OPEN_FILE / 系统「打开文件」广播：页面挂载时接入，空路径忽略
   useEffect(() => {
@@ -78,6 +105,11 @@ export default function TeleprompterPage(): React.JSX.Element {
           {engineNote && (
             <Badge tone="accent" data-testid="tp-engine-note">
               {t('teleprompter.enginePcm')}
+            </Badge>
+          )}
+          {practiceFlash && (
+            <Badge tone="accent" data-testid="practice-flash">
+              {t('teleprompter.practiceDone')}
             </Badge>
           )}
           {loading && <span className="text-xs text-faint">···</span>}
@@ -135,6 +167,7 @@ export default function TeleprompterPage(): React.JSX.Element {
                 />
               </div>
               <DisplayBar />
+              <ImportExport />
               <CalibrationBar offsetMs={player.offsetMs} onChange={player.setOffset} />
             </Card>
           )}

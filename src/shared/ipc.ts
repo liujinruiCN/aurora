@@ -1,4 +1,5 @@
 import type { MediaInfo, PcmResult, PeaksResult } from './media'
+import type { PracticeRecord, PracticeReportInput } from './practice'
 import type { AppSettings, DeepPartial } from './settings'
 
 export const IPC = {
@@ -11,6 +12,7 @@ export const IPC = {
   mediaDecodePcm: 'media:decodePcm',
   transcriptRead: 'transcript:read',
   dialogOpen: 'dialog:open',
+  dialogSave: 'dialog:save',
   practiceReport: 'practice:report'
 } as const
 
@@ -25,9 +27,18 @@ export interface AppInfo {
 
 export type DialogKind = 'media' | 'transcript'
 
+export interface SaveDialogPayload {
+  /** 建议文件名（含扩展名，作为对话框 defaultPath） */
+  defaultName: string
+  /** 要写入的文本内容（utf8） */
+  content: string
+}
+
 export interface AppDialogApi {
   /** 打开系统文件选择框，返回所选路径（取消时为空数组） */
   open(kind: DialogKind): Promise<string[]>
+  /** 打开保存对话框并由主进程写文件；取消返回 null，成功返回保存路径 */
+  save(payload: SaveDialogPayload): Promise<string | null>
 }
 
 export interface AuroraApi {
@@ -50,4 +61,8 @@ export interface AuroraApi {
     read(path: string): Promise<string>
   }
   dialog: AppDialogApi
+  practice: {
+    /** 上报一次练习（主进程持久化到 practice.json 并返回落库记录） */
+    report(input: PracticeReportInput): Promise<PracticeRecord>
+  }
 }
