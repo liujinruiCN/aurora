@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import type { CSSProperties, MutableRefObject } from 'react'
-import type { TranscriptDoc } from '@shared/transcript'
+import type { CSSProperties, MutableRefObject, RefObject } from 'react'
+import type { TranscriptDoc, TranscriptWord } from '@shared/transcript'
 import type { DisplayMode } from '../../state/player'
+import type { ActiveWordState } from '../../lib/teleprompter/active'
 import { computeActive, flattenDoc } from '../../lib/teleprompter/active'
 
 export interface KaraokeTextProps {
@@ -11,7 +12,7 @@ export interface KaraokeTextProps {
   /** 播放位置读取器（秒）；rAF 每帧调用，不经过 React 状态。 */
   getPosition: () => number
   fontSize: number
-  /** 展示模式；line / scroll 由 Task 10 分流，当前统一按 karaoke 渲染。 */
+  /** 展示模式；line / scroll 由 Task 10 分流到各自组件，KaraokeText 只承载 karaoke。 */
   mode?: DisplayMode
   /** 仅在播放时启动 rAF；暂停时按 getPosition() 渲染一次。 */
   playing?: boolean
@@ -38,26 +39,38 @@ function wordClass(wordIndex: number, activeIndex: number): string {
   return CLASS_FUTURE
 }
 
+/** 需要改写的全局词索引区间（含端点）；缺省不限。 */
+export interface PaintRange {
+  from: number
+  to: number
+}
+
 /**
  * rAF 路径只触碰 DOM：定位活动 span，写 `--p` 并把类名换成
  * karaoke-active / text-secondary（已完成）/ text-faint（未到），不经 React 重渲染。
+ * `range` 存在时只改区间内的 span（LineMode 用来避免给邻段涂色）。
  */
 function paintActive(
   container: HTMLElement,
   lastWordRef: MutableRefObject<number>,
   wordIndex: number,
-  wordProgress: number
+  wordProgress: number,
+  range?: PaintRange
 ): void {
   const spanAt = (wi: number): HTMLElement | null =>
     container.querySelector<HTMLElement>(`[data-wi="${wi}"]`)
+  const inRange = (wi: number): boolean => !range || (wi >= range.from && wi <= range.to)
   const prev = lastWordRef.current
 
   if (wordIndex === prev) {
-    if (wordIndex >= 0) spanAt(wordIndex)?.style.setProperty('--p', String(wordProgress))
+    if (wordIndex >= 0 && inRange(wordIndex)) {
+      spanAt(wordIndex)?.style.setProperty('--p', String(wordProgress))
+    }
     return
   }
 
   const paint = (wi: number, kind: 'past' | 'future'): void => {
+    if (!inRange(wi)) return
     const span = spanAt(wi)
     if (!span) return
     span.classList.toggle(CLASS_PAST, kind === 'past')
@@ -75,7 +88,7 @@ function paintActive(
     }
   }
 
-  if (wordIndex >= 0) {
+  if (wordIndex >= 0 && inRange(wordIndex)) {
     const span = spanAt(wordIndex)
     if (span) {
       span.classList.remove(CLASS_PAST, CLASS_FUTURE)
@@ -86,6 +99,96 @@ function paintActive(
   lastWordRef.current = wordIndex
 }
 
+export interface WordPainterOptions {
+  /** 仅在这些全局词索引（含端点）内改类；LineMode 用于把绘制限制在当前段。 */
+  paintRange?: PaintRange
+  /** 每帧附加回调（ScrollMode 用来跟随滚动），在涂色之后调用。 */
+  onFrame?: (active: ActiveWordState) => void
+}
+
+/**
+ * 三种展示模式共享的词级绘制器：仅在 playing 时跑 rAF，每帧只做 DOM 操作。
+ * `anchorWordIndex` 为渲染期按当前播放位置算出的活动词，每次渲染同步进绘制状态，
+ * 保证 React 重渲染与 rAF 增量涂色不互相踩踏。暂停时不跑循环（渲染期状态即真相）。
+ */
+export function useWordPainter(
+  containerRef: RefObject<HTMLElement | null>,
+  getActive: () => ActiveWordState,
+  playing: boolean,
+  anchorWordIndex: number,
+  options?: WordPainterOptions
+): void {
+  const lastWordRef = useRef(anchorWordIndex)
+  useLayoutEffect(() => {
+    lastWordRef.current = anchorWordIndex
+  })
+  const getActiveRef = useRef(getActive)
+  getActiveRef.current = getActive
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+
+  useEffect(() => {
+    if (!playing) return
+    const container = containerRef.current
+    if (!container) return
+    let raf = 0
+    const tick = (): void => {
+      const active = getActiveRef.current()
+      const current = optionsRef.current
+      paintActive(container, lastWordRef, active.wordIndex, active.wordProgress, current?.paintRange)
+      current?.onFrame?.(active)
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [playing, containerRef])
+}
+
+export interface KaraokeWordSpansProps {
+  /** `flattenDoc(doc).words`（全局词序）。 */
+  words: TranscriptWord[]
+  /** 该段的全局词索引（按时间序）。 */
+  wordIndices: number[]
+  /** 渲染期活动词；-1 表示该段没有活动词。 */
+  activeWordIndex: number
+  activeWordProgress: number
+}
+
+/**
+ * 单段词 span 的共享渲染：`data-testid="karaoke-word"` + `data-wi` 为全局词索引。
+ * 三种模式共用同一 DOM 契约，rAF 绘制器与词点击（T11）都依赖它。
+ */
+export function KaraokeWordSpans({
+  words,
+  wordIndices,
+  activeWordIndex,
+  activeWordProgress
+}: KaraokeWordSpansProps): React.JSX.Element {
+  return (
+    <>
+      {wordIndices.map((wordIndex) => {
+        const word = words[wordIndex]!
+        const text = word.text.trim()
+        return (
+          <Fragment key={wordIndex}>
+            <span
+              data-testid="karaoke-word"
+              data-wi={wordIndex}
+              className={wordClass(wordIndex, activeWordIndex)}
+              style={
+                wordIndex === activeWordIndex ? progressStyle(activeWordProgress) : undefined
+              }
+            >
+              {text}
+            </span>
+            {!CJK_TAIL_RE.test(text) && <span aria-hidden="true"> </span>}
+          </Fragment>
+        )
+      })}
+    </>
+  )
+}
+
 export function KaraokeText({
   doc,
   offsetMs,
@@ -94,9 +197,8 @@ export function KaraokeText({
   mode = 'karaoke',
   playing = false
 }: KaraokeTextProps): React.JSX.Element {
-  void mode // line / scroll 的排版差异在 Task 10 接入，词级状态完全复用
+  void mode // line / scroll 已分流到独立组件，词级状态完全复用
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const lastWordRef = useRef(-1)
   const getPositionRef = useRef(getPosition)
   getPositionRef.current = getPosition
   const livePropsRef = useRef({ doc, offsetMs })
@@ -107,31 +209,16 @@ export function KaraokeText({
   // 渲染期按当前播放位置计算一次：初始渲染（含暂停态）即呈现正确状态；
   // 播放中的偶发重渲染也会被拉回真实位置，rAF 随后继续接管。
   const active = computeActive(doc, offsetMs, getPosition())
-  const renderedWordRef = useRef(active.wordIndex)
-  renderedWordRef.current = active.wordIndex
-  useLayoutEffect(() => {
-    lastWordRef.current = renderedWordRef.current
-  })
 
-  // rAF 循环仅在 playing 时运行；暂停态不跑循环（依赖渲染期计算），卸载/暂停即取消。
-  useEffect(() => {
-    if (!playing) return
-    const container = containerRef.current
-    if (!container) return
-    let raf = 0
-    const tick = (): void => {
+  useWordPainter(
+    containerRef,
+    () => {
       const live = livePropsRef.current
-      const { wordIndex, wordProgress } = computeActive(
-        live.doc,
-        live.offsetMs,
-        getPositionRef.current()
-      )
-      paintActive(container, lastWordRef, wordIndex, wordProgress)
-      raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [playing])
+      return computeActive(live.doc, live.offsetMs, getPositionRef.current())
+    },
+    playing,
+    active.wordIndex
+  )
 
   return (
     <div
@@ -142,24 +229,12 @@ export function KaraokeText({
     >
       {flat.segWords.map((wordIndices, segIndex) => (
         <p key={segIndex} className="mb-4 last:mb-0" data-testid="karaoke-segment">
-          {wordIndices.map((wordIndex) => {
-            const word = flat.words[wordIndex]!
-            const text = word.text.trim()
-            const isActive = wordIndex === active.wordIndex
-            return (
-              <Fragment key={wordIndex}>
-                <span
-                  data-testid="karaoke-word"
-                  data-wi={wordIndex}
-                  className={wordClass(wordIndex, active.wordIndex)}
-                  style={isActive ? progressStyle(active.wordProgress) : undefined}
-                >
-                  {text}
-                </span>
-                {!CJK_TAIL_RE.test(text) && <span aria-hidden="true"> </span>}
-              </Fragment>
-            )
-          })}
+          <KaraokeWordSpans
+            words={flat.words}
+            wordIndices={wordIndices}
+            activeWordIndex={active.wordIndex}
+            activeWordProgress={active.wordProgress}
+          />
         </p>
       ))}
     </div>

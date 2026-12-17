@@ -49,7 +49,13 @@ const zhCN = {
       back5: '后退5秒',
       forward5: '前进5秒',
       speed: '倍速',
-      volume: '音量'
+      volume: '音量',
+      modeKaraoke: '卡拉 OK',
+      modeLine: '逐行',
+      modeScroll: '滚动',
+      fontSize: '字号',
+      scrollSpeed: '滚动速度',
+      focusMode: '专注模式'
     },
     teleprompter: {
       openMedia: '打开媒体',

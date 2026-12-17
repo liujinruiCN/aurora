@@ -8,6 +8,7 @@ import { Card } from '../../components/ui/card'
 import { Transport } from '../../components/player/transport'
 import { Waveform } from '../../components/player/waveform'
 import { cn } from '../../lib/cn'
+import { DisplayBar } from '../../components/teleprompter/display-bar'
 import { TeleprompterStage } from '../../components/teleprompter/stage'
 import { usePlayerStore } from '../../state/player'
 
@@ -20,7 +21,8 @@ function baseName(path: string): string {
 export default function TeleprompterPage(): React.JSX.Element {
   const { t } = useTranslation()
   const player = usePlayerStore()
-  const { media, info, peaks, clock, playing, rate, volume, loading, error, engineNote } = player
+  const { media, info, peaks, clock, playing, rate, volume, loading, error, engineNote, focusMode } =
+    player
   const [dragOver, setDragOver] = useState(false)
 
   // AURORA_OPEN_FILE / 系统「打开文件」广播：页面挂载时接入，空路径忽略
@@ -30,6 +32,16 @@ export default function TeleprompterPage(): React.JSX.Element {
     })
     return unsubscribe
   }, [])
+
+  // 专注模式：Esc 退出（隐藏波形/传输/显示控制栏由渲染分支负责）
+  useEffect(() => {
+    if (!focusMode) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') usePlayerStore.getState().setFocusMode(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [focusMode])
 
   const duration = info ? info.durationMs / 1000 : 0
 
@@ -100,27 +112,30 @@ export default function TeleprompterPage(): React.JSX.Element {
 
       {media && info && clock ? (
         <div className="flex min-h-0 flex-1 flex-col gap-4">
-          <Card className="p-4" data-testid="tp-player">
-            <Waveform
-              peaks={peaks}
-              duration={duration}
-              getPosition={() => clock.getPosition()}
-              onSeek={(sec) => clock.seek(sec)}
-            />
-            <div className="mt-3">
-              <Transport
-                playing={playing}
+          {!focusMode && (
+            <Card className="p-4" data-testid="tp-player">
+              <Waveform
+                peaks={peaks}
                 duration={duration}
                 getPosition={() => clock.getPosition()}
-                onToggle={() => void player.toggle()}
-                onSeekBy={player.seekBy}
-                onRate={player.setRate}
-                rate={rate}
-                onVolume={player.setVolume}
-                volume={volume}
+                onSeek={(sec) => clock.seek(sec)}
               />
-            </div>
-          </Card>
+              <div className="mt-3">
+                <Transport
+                  playing={playing}
+                  duration={duration}
+                  getPosition={() => clock.getPosition()}
+                  onToggle={() => void player.toggle()}
+                  onSeekBy={player.seekBy}
+                  onRate={player.setRate}
+                  rate={rate}
+                  onVolume={player.setVolume}
+                  volume={volume}
+                />
+              </div>
+              <DisplayBar />
+            </Card>
+          )}
           <Card
             data-testid="tp-stage"
             className="flex min-h-[240px] flex-1 overflow-hidden"

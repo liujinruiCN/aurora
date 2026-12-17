@@ -49,7 +49,13 @@ const enUS = {
       back5: 'Back 5 seconds',
       forward5: 'Forward 5 seconds',
       speed: 'Playback speed',
-      volume: 'Volume'
+      volume: 'Volume',
+      modeKaraoke: 'Karaoke',
+      modeLine: 'Line',
+      modeScroll: 'Scroll',
+      fontSize: 'Font size',
+      scrollSpeed: 'Scroll speed',
+      focusMode: 'Focus mode'
     },
     teleprompter: {
       openMedia: 'Open media',

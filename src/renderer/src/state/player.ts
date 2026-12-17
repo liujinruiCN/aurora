@@ -24,6 +24,8 @@ export interface PlayerState {
   displayMode: DisplayMode
   fontSize: number
   scrollSpeed: number
+  /** 专注模式：隐藏波形/控制栏/显示控制栏，Esc 退出。 */
+  focusMode: boolean
   loading: boolean
   error: string | null
   engineNote: 'pcm-varispeed' | null
@@ -41,6 +43,7 @@ export interface PlayerState {
   setDisplayMode(mode: DisplayMode): void
   setFontSize(fontSize: number): void
   setScrollSpeed(speed: number): void
+  setFocusMode(focus: boolean): void
   attachTranscriptDoc(doc: TranscriptDoc): void
   clearError(): void
   dispose(): void
@@ -75,6 +78,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     displayMode: 'karaoke',
     fontSize: 32,
     scrollSpeed: 1,
+    focusMode: false,
     loading: false,
     error: null,
     engineNote: null,
@@ -214,6 +218,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     setScrollSpeed(speed) {
       if (!Number.isFinite(speed)) return
       set({ scrollSpeed: Math.min(Math.max(speed, 0.25), 4) })
+    },
+
+    setFocusMode(focus) {
+      set({ focusMode: focus })
     },
 
     attachTranscriptDoc(doc) {
