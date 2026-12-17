@@ -68,7 +68,14 @@ const api: AuroraApi = {
   },
   library: {
     updateTranscript: (recordId, doc) =>
-      ipcRenderer.invoke(IPC.libraryUpdateTranscript, recordId, doc)
+      ipcRenderer.invoke(IPC.libraryUpdateTranscript, recordId, doc),
+    list: () => ipcRenderer.invoke(IPC.libraryList),
+    getTranscript: (recordId) => ipcRenderer.invoke(IPC.libraryGetTranscript, { recordId }),
+    setCategory: (materialId, category) =>
+      ipcRenderer.invoke(IPC.librarySetCategory, { materialId, category }),
+    removeRecord: (recordId) => ipcRenderer.invoke(IPC.libraryRemoveRecord, { recordId }),
+    sourceStatus: (paths) => ipcRenderer.invoke(IPC.librarySourceStatus, { paths }),
+    revealSource: (path) => ipcRenderer.invoke(IPC.libraryRevealSource, { path })
   },
   tts: {
     synthesize: (input) => ipcRenderer.invoke(IPC.ttsSynthesize, input)

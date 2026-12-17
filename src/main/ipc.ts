@@ -13,6 +13,7 @@ import type { OutputFormat, RecognitionOptions } from '@shared/recognition'
 import { OUTPUT_FORMATS } from '@shared/recognition'
 import type { TranscriptDoc } from '@shared/transcript'
 import { parseJson } from '@shared/transcript/parse-json'
+import type { MaterialCategory } from '@shared/library'
 import { TTS_LANGUAGES } from '@shared/tts'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
@@ -272,6 +273,66 @@ export function bindLibraryUpdate(ipc: IpcHandleLike, library: LibraryService): 
     if (typeof text !== 'string') throw new Error('invalid transcript json')
     const parsed: TranscriptDoc = parseJson(text)
     return library.updateTranscript(recordId, parsed)
+  })
+}
+
+const MATERIAL_CATEGORIES: readonly MaterialCategory[] = ['lesson', 'pre', 'other']
+
+function isMaterialCategory(value: unknown): value is MaterialCategory {
+  return typeof value === 'string' && (MATERIAL_CATEGORIES as readonly string[]).includes(value)
+}
+
+/** 从对象 payload 中取非空字符串字段（IPC 边界可能收到任意值） */
+function readIdField(payload: unknown, field: string, label: string): string {
+  const raw = (payload ?? {}) as Record<string, unknown>
+  const value = raw[field]
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`invalid ${label}`)
+  return value
+}
+
+export interface LibraryQueryDeps {
+  library: LibraryService
+  shell: ShellLike
+}
+
+/**
+ * 记录页 IPC（Plan 3 T9）：
+ * - `library:list` 单次返回 records+materials 快照（渲染进程本地排序/分组）；
+ * - `library:getTranscript` 正文回读，「进入」提词器用（缺失返回 null）；
+ * - `library:setCategory` / `library:removeRecord` 写操作（枚举/ID 严格校验）；
+ * - `library:sourceStatus` 批量存在性探测（断链徽标，避免 N 次 IPC）；
+ * - `library:revealSource` 校验路径存在后 shell.showItemInFolder。
+ */
+export function bindLibraryQueries(ipc: IpcHandleLike, deps: LibraryQueryDeps): void {
+  ipc.handle(IPC.libraryList, async () => ({
+    records: await deps.library.listRecords(),
+    materials: await deps.library.listMaterials()
+  }))
+  ipc.handle(IPC.libraryGetTranscript, (_event, payload) => {
+    const recordId = readIdField(payload, 'recordId', 'record id')
+    return deps.library.getTranscript(recordId)
+  })
+  ipc.handle(IPC.librarySetCategory, (_event, payload) => {
+    const materialId = readIdField(payload, 'materialId', 'material id')
+    const category = ((payload ?? {}) as { category?: unknown }).category
+    if (!isMaterialCategory(category)) throw new Error('invalid category')
+    return deps.library.setCategory(materialId, category)
+  })
+  ipc.handle(IPC.libraryRemoveRecord, async (_event, payload) => {
+    const recordId = readIdField(payload, 'recordId', 'record id')
+    await deps.library.removeRecord(recordId)
+  })
+  ipc.handle(IPC.librarySourceStatus, (_event, payload) => {
+    const paths = ((payload ?? {}) as { paths?: unknown }).paths
+    if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string')) {
+      throw new Error('invalid paths')
+    }
+    return paths.map((path) => existsSync(path))
+  })
+  ipc.handle(IPC.libraryRevealSource, (_event, payload) => {
+    const path = ((payload ?? {}) as { path?: unknown }).path
+    assertPath(path)
+    deps.shell.showItemInFolder(path)
   })
 }
 

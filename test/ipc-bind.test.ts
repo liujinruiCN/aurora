@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   bindDialog,
+  bindLibraryQueries,
   bindLibraryUpdate,
   bindMedia,
   bindModels,
@@ -285,6 +286,98 @@ describe('bindLibraryUpdate', () => {
       ipc.invoke(IPC.libraryUpdateTranscript, 'rec-1', { version: 2, segments: [] })
     ).rejects.toThrow('invalid transcript json')
     expect(library.updateTranscript).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('bindLibraryQueries（Plan 3 T9 记录页）', () => {
+  function fakeLibrary() {
+    return {
+      listRecords: vi.fn(async () => [{ id: 'rec-1' }]),
+      listMaterials: vi.fn(async () => [{ id: 'mat-1' }]),
+      getTranscript: vi.fn(async (recordId: string) => ({ version: 1, segments: [{ text: recordId }] })),
+      setCategory: vi.fn(async (materialId: string, category: string) => ({ id: materialId, category })),
+      removeRecord: vi.fn(async () => undefined)
+    }
+  }
+
+  it('list 单次返回 records+materials；getTranscript 校验 recordId 后透传（缺失返回 null）', async () => {
+    const ipc = fakeIpc()
+    const library = fakeLibrary()
+    bindLibraryQueries(ipc, { library: library as unknown as LibraryService, shell: { showItemInFolder: vi.fn() } })
+
+    expect(await ipc.invoke(IPC.libraryList)).toEqual({
+      records: [{ id: 'rec-1' }],
+      materials: [{ id: 'mat-1' }]
+    })
+
+    await expect(ipc.invoke(IPC.libraryGetTranscript, { recordId: 'rec-1' })).resolves.toEqual({
+      version: 1,
+      segments: [{ text: 'rec-1' }]
+    })
+    expect(library.getTranscript).toHaveBeenCalledWith('rec-1')
+    await expect(ipc.invoke(IPC.libraryGetTranscript, { recordId: '' })).rejects.toThrow(
+      'invalid record id'
+    )
+    await expect(ipc.invoke(IPC.libraryGetTranscript, null)).rejects.toThrow('invalid record id')
+  })
+
+  it('setCategory 严格校验枚举；removeRecord 校验 id', async () => {
+    const ipc = fakeIpc()
+    const library = fakeLibrary()
+    bindLibraryQueries(ipc, { library: library as unknown as LibraryService, shell: { showItemInFolder: vi.fn() } })
+
+    await expect(
+      ipc.invoke(IPC.librarySetCategory, { materialId: 'mat-1', category: 'lesson' })
+    ).resolves.toEqual({ id: 'mat-1', category: 'lesson' })
+    expect(library.setCategory).toHaveBeenCalledWith('mat-1', 'lesson')
+
+    await expect(
+      ipc.invoke(IPC.librarySetCategory, { materialId: 'mat-1', category: 'bogus' })
+    ).rejects.toThrow('invalid category')
+    await expect(
+      ipc.invoke(IPC.librarySetCategory, { materialId: 42, category: 'pre' })
+    ).rejects.toThrow('invalid material id')
+
+    await expect(ipc.invoke(IPC.libraryRemoveRecord, { recordId: 'rec-1' })).resolves.toBeUndefined()
+    expect(library.removeRecord).toHaveBeenCalledWith('rec-1')
+    await expect(ipc.invoke(IPC.libraryRemoveRecord, { recordId: 7 })).rejects.toThrow(
+      'invalid record id'
+    )
+  })
+
+  it('sourceStatus 批量探测存在性；revealSource 校验路径后 shell.showItemInFolder', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-library-'))
+    try {
+      const present = join(dir, 'present.wav')
+      await writeFile(present, '')
+      const ipc = fakeIpc()
+      const shell = { showItemInFolder: vi.fn() }
+      bindLibraryQueries(ipc, {
+        library: fakeLibrary() as unknown as LibraryService,
+        shell
+      })
+
+      expect(
+        await ipc.invoke(IPC.librarySourceStatus, { paths: [present, join(dir, 'missing.wav')] })
+      ).toEqual([true, false])
+      await expect(ipc.invoke(IPC.librarySourceStatus, { paths: 'nope' })).rejects.toThrow(
+        'invalid paths'
+      )
+      await expect(ipc.invoke(IPC.librarySourceStatus, { paths: [1] })).rejects.toThrow(
+        'invalid paths'
+      )
+
+      await expect(ipc.invoke(IPC.libraryRevealSource, { path: present })).resolves.toBeUndefined()
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(present)
+      await expect(
+        ipc.invoke(IPC.libraryRevealSource, { path: join(dir, 'missing.wav') })
+      ).rejects.toThrow('invalid path')
+      await expect(ipc.invoke(IPC.libraryRevealSource, { path: 42 })).rejects.toThrow(
+        'invalid path'
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

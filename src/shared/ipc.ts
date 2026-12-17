@@ -2,7 +2,7 @@ import type { MediaInfo, PcmResult, PeaksResult } from './media'
 import type { PracticeRecord, PracticeReportInput } from './practice'
 import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognition'
 import type { AppSettings, DeepPartial } from './settings'
-import type { RecordEntry } from './library'
+import type { MaterialCategory, LibrarySnapshot, MaterialEntry, RecordEntry } from './library'
 import type { ModelStatus } from './models'
 import type { TranscriptDoc } from './transcript'
 import type { TtsSynthesizeInput, TtsSynthesizeResult } from './tts'
@@ -28,6 +28,13 @@ export const IPC = {
   /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
   recognitionEvent: 'recognition:event',
   libraryUpdateTranscript: 'library:updateTranscript',
+  /** 记录页（T9）：材料+记录快照 / 正文回读 / 分类 / 删除 / 断链探测 / 定位源文件 */
+  libraryList: 'library:list',
+  libraryGetTranscript: 'library:getTranscript',
+  librarySetCategory: 'library:setCategory',
+  libraryRemoveRecord: 'library:removeRecord',
+  librarySourceStatus: 'library:sourceStatus',
+  libraryRevealSource: 'library:revealSource',
   ttsSynthesize: 'tts:synthesize',
   modelsList: 'models:list'
 } as const
@@ -98,6 +105,18 @@ export interface AuroraApi {
   library: {
     /** 覆盖写转写正文并同步词数（结果面板段落编辑，Plan 3 T8） */
     updateTranscript(recordId: string, doc: TranscriptDoc): Promise<RecordEntry>
+    /** 记录页一次加载全部记录与材料（按 createdAt 倒序在渲染进程完成） */
+    list(): Promise<LibrarySnapshot>
+    /** 按记录 id 读取转写正文；记录或正文缺失返回 null（记录页「进入」用） */
+    getTranscript(recordId: string): Promise<TranscriptDoc | null>
+    /** 写材料分类（lesson / pre / other），返回更新后的材料 */
+    setCategory(materialId: string, category: MaterialCategory): Promise<MaterialEntry>
+    /** 仅移除索引中的记录（不删转写文件），记录页删除行 */
+    removeRecord(recordId: string): Promise<void>
+    /** 批量探测源文件存在性（断链徽标；一次 IPC 避免 N 次调用） */
+    sourceStatus(paths: string[]): Promise<boolean[]>
+    /** 在系统文件管理器中定位源文件（主进程校验路径存在） */
+    revealSource(path: string): Promise<void>
   }
   tts: {
     /** 文本合成 wav 并注册为材料（sherpa 优先、SAPI 保底） */

@@ -9,6 +9,7 @@ import { TTS_LANGUAGES } from '@shared/tts'
 import { Badge } from '../../../components/ui/badge'
 import { Button } from '../../../components/ui/button'
 import { Card } from '../../../components/ui/card'
+import { handoffToTeleprompter, type HandoffMediaMode, type HandoffRecord } from '../../../lib/handoff'
 import { formatTime } from '../../../lib/playback/format'
 import { usePlayerStore } from '../../../state/player'
 import { baseNameOf, useRecognizeStore } from '../../../state/recognize'
@@ -203,15 +204,22 @@ export function ResultPanel(): React.JSX.Element | null {
     }
   }
 
-  const openTranscriptAndNavigate = async (nextDoc: TranscriptDoc): Promise<void> => {
-    const ok = await usePlayerStore.getState().openTranscript(nextDoc)
-    if (ok) navigate('/teleprompter')
-  }
-
-  /** 装载练习媒体（best-effort）：失败仅置内联提示，不阻塞文稿装载与跳转。 */
-  const tryOpenMedia = async (path: string): Promise<void> => {
-    const ok = await usePlayerStore.getState().openFile(path)
-    if (!ok) setMediaNotice(t('recognize.mediaUnavailable'))
+  /**
+   * 交接给提词器（共享帮助函数 handoff.ts，Ruling Q21 路由）：
+   * 媒体源先 best-effort 装载媒体（失败仅内联提示、继续文稿），文本源先清残留媒体；
+   * 正文装载成功才跳转。
+   */
+  const handoffRecord = async (
+    nextRecord: HandoffRecord,
+    nextDoc: TranscriptDoc,
+    media: HandoffMediaMode = 'auto'
+  ): Promise<boolean> => {
+    const outcome = await handoffToTeleprompter(nextRecord, nextDoc, usePlayerStore.getState(), {
+      media,
+      onMediaUnavailable: () => setMediaNotice(t('recognize.mediaUnavailable'))
+    })
+    if (outcome.opened) navigate('/teleprompter')
+    return outcome.opened
   }
 
   const ttsThenPractice = async (): Promise<void> => {
@@ -224,8 +232,7 @@ export function ResultPanel(): React.JSX.Element | null {
         language: ttsLanguageOf(record.language),
         titleHint: record.title
       })
-      await tryOpenMedia(synthesized.record.sourcePath)
-      await openTranscriptAndNavigate(synthesized.doc)
+      await handoffRecord(synthesized.record, synthesized.doc)
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -240,16 +247,14 @@ export function ResultPanel(): React.JSX.Element | null {
     setMediaNotice(null)
     try {
       if (wantsMedia) {
-        await tryOpenMedia(record.sourcePath)
-        await openTranscriptAndNavigate(doc)
+        await handoffRecord(record, doc)
         return
       }
       if (joinedText !== '' && !docHasWords) {
         await ttsThenPractice()
         return
       }
-      usePlayerStore.getState().clearMedia()
-      await openTranscriptAndNavigate(doc)
+      await handoffRecord(record, doc)
     } finally {
       setBusy(false)
     }
@@ -260,9 +265,8 @@ export function ResultPanel(): React.JSX.Element | null {
     setBusy(true)
     setMediaNotice(null)
     try {
-      // 仅文稿：先清掉可能残留的媒体（上一条记录的音频/时钟）
-      usePlayerStore.getState().clearMedia()
-      await openTranscriptAndNavigate(doc)
+      // 仅文稿：强制清掉可能残留的媒体（上一条记录的音频/时钟）后装文稿
+      await handoffRecord(record, doc, 'never')
     } finally {
       setBusy(false)
     }

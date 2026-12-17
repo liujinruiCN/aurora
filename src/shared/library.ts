@@ -58,3 +58,10 @@ export interface RegisterResult {
   material: MaterialEntry
   isNewMaterial: boolean
 }
+
+/** 记录页一次加载的材料+记录快照（`library:list` 单次返回，渲染进程本地分组） */
+export interface LibrarySnapshot {
+  records: RecordEntry[]
+  materials: MaterialEntry[]
+}
+

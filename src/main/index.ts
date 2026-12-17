@@ -9,6 +9,7 @@ import {
   bindDialog,
   bindDialogSave,
   bindFiles,
+  bindLibraryQueries,
   bindLibraryUpdate,
   bindMedia,
   bindModels,
@@ -110,6 +111,8 @@ if (!app.requestSingleInstanceLock()) {
       : join(app.getAppPath(), 'resources', 'models')
     const library = createLibraryService(join(auroraDir, 'library'))
     bindLibraryUpdate(ipcMain, library)
+    // 记录页（T9）：list/getTranscript/setCategory/removeRecord/sourceStatus/revealSource
+    bindLibraryQueries(ipcMain, { library, shell })
     // 模型资产 list（T7 识别页引擎可用性提示；下载/导入留待设置页）
     bindModels(ipcMain, createModelManager(modelsDir))
     const recognition = createRecognitionService({

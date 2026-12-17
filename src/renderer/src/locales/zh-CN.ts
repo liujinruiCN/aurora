@@ -172,6 +172,28 @@ const zhCN = {
         canceled: '已取消'
       }
     },
+    records: {
+      title: '识别记录',
+      searchPlaceholder: '搜索标题或记录 ID',
+      loading: '加载中…',
+      empty: '还没有识别记录，去识别一段音频开始吧。',
+      emptySearch: '没有匹配的记录',
+      firstRecord: '首录',
+      reRecord: '同文重录 ×{{count}}',
+      broken: '断链',
+      enter: '进入',
+      remove: '删除',
+      confirmRemove: '确认删除',
+      cancelRemove: '取消',
+      reveal: '定位',
+      categoryLabel: '分类',
+      categoryLesson: '课文',
+      categoryPre: 'Pre',
+      categoryOther: '其它',
+      wordCount: '{{count}} 词',
+      transcriptMissing: '转写正文缺失，无法进入',
+      errorDismiss: '关闭提示'
+    },
     settings: {
       title: '设置',
       appearance: '外观',

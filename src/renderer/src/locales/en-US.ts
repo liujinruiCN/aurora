@@ -173,6 +173,28 @@ const enUS = {
         canceled: 'Canceled'
       }
     },
+    records: {
+      title: 'Records',
+      searchPlaceholder: 'Search title or record ID',
+      loading: 'Loading…',
+      empty: 'No records yet — transcribe something to begin.',
+      emptySearch: 'No matching records',
+      firstRecord: 'First',
+      reRecord: 'Re-recorded ×{{count}}',
+      broken: 'Missing',
+      enter: 'Open',
+      remove: 'Delete',
+      confirmRemove: 'Confirm',
+      cancelRemove: 'Cancel',
+      reveal: 'Reveal',
+      categoryLabel: 'Category',
+      categoryLesson: 'Lesson',
+      categoryPre: 'Pre',
+      categoryOther: 'Other',
+      wordCount: '{{count}} words',
+      transcriptMissing: 'Transcript missing — cannot open',
+      errorDismiss: 'Dismiss'
+    },
     settings: {
       title: 'Settings',
       appearance: 'Appearance',
