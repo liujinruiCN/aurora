@@ -56,4 +56,28 @@ describe('createMediaEngine (E1)', () => {
     await engine.load({ path: info.path, url: 'file:///x/a.mp3', info })
     expect(engine.getDuration()).toBe(20)
   })
+
+  it('load 后保留已设置的 rate（load 会把 playbackRate 重置为 defaultPlaybackRate）', async () => {
+    // 本地改造 fake：模拟 HTML 媒体元素 load 算法对 playbackRate 的重置
+    let currentRate = 1
+    Object.defineProperty(el, 'playbackRate', {
+      configurable: true,
+      get: () => currentRate,
+      set: (value: number) => { currentRate = value }
+    })
+    Object.defineProperty(el, 'defaultPlaybackRate', {
+      configurable: true,
+      writable: true,
+      value: 1
+    })
+    el.load = vi.fn(() => {
+      el.playbackRate = el.defaultPlaybackRate
+      queueMicrotask(() => el.dispatchEvent(new Event('loadedmetadata')))
+    })
+    const engine = createMediaEngine({ createElement: () => el })
+    engine.setRate(1.5)
+    await engine.load({ path: info.path, url: 'file:///x/a.mp3', info })
+    expect(el.playbackRate).toBe(1.5)
+    expect(el.defaultPlaybackRate).toBe(1.5)
+  })
 })

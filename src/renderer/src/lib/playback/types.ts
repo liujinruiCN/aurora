@@ -14,7 +14,7 @@ export interface MediaSource {
 }
 
 /**
- * 播放时钟抽象（E1 媒体元素 / E2 PCM 工程师共用）。
+ * 播放时钟抽象（E1 媒体元素 / E2 PCM 引擎共用）。
  * 时间单位一律为秒；rate clamp 到 [0.5, 2] 由实现负责。
  */
 export interface PlaybackClock {

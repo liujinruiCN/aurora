@@ -93,6 +93,7 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
   /** 释放当前元素：先摘监听（避免销毁后回调外溢），再停止播放并清空 src */
   const releaseElement = (): void => {
     clearTickTimer()
+    lastTickAt = 0
     const element = el
     el = null
     if (!element) return
@@ -158,6 +159,7 @@ export function createMediaEngine(options: MediaEngineOptions = {}): PlaybackClo
     el = element
     source = src
     element.preservesPitch = true
+    element.defaultPlaybackRate = rate
     element.playbackRate = rate
     attachListeners(element)
     element.src = src.url
