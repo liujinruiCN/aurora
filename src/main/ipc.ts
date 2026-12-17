@@ -365,6 +365,8 @@ function readModelId(payload: unknown): ModelId {
  * - `models:list` 状态快照（识别页/设置页共用）；
  * - `models:download` fire-and-forget 启动，进度经 `models:progress` 广播
  *   （`{id, received, total}`，结束时 `done:true`，失败附 `error`）；
+ *   进度按整数百分比节流（total 未知时无法换算，照常广播）；
+ *   同一 id 已有下载在途 → 拒绝（避免并发互踩 .part / 解包目录）；
  * - `models:import` 打开文件框 → importLocal（取消返回 null）；
  * - `models:remove` 删除已安装文件。
  */
@@ -373,22 +375,43 @@ export function bindModels(
   models: ModelLister & Partial<ModelsIpcActions>,
   deps: ModelsIpcDeps = {}
 ): void {
+  /** 在途下载 id（settle 后清除） */
+  const inFlight = new Set<ModelId>()
   ipc.handle(IPC.modelsList, () => models.list())
   ipc.handle(IPC.modelsDownload, (_event, payload) => {
     const id = readModelId(payload)
     const download = models.download
     if (!download) throw new Error('model download unavailable')
+    if (inFlight.has(id)) throw new Error('download already in progress')
+    inFlight.add(id)
     const emit = (event: ModelProgressEvent): void => deps.broadcast?.(IPC.modelsProgress, event)
     let last: DownloadProgress = { received: 0, total: null }
-    void download
-      .call(models, id, (progress) => {
-        last = progress
-        emit({ id, received: progress.received, total: progress.total })
-      })
+    let lastPercent = -1
+    const onProgress = (progress: DownloadProgress): void => {
+      last = progress
+      if (progress.total !== null && progress.total > 0) {
+        // 整数百分比未变化 → 节流（高频 chunk 事件不重复广播）
+        const percent = Math.floor((progress.received * 100) / progress.total)
+        if (percent === lastPercent) return
+        lastPercent = percent
+      }
+      emit({ id, received: progress.received, total: progress.total })
+    }
+    let pending: Promise<void>
+    try {
+      pending = download.call(models, id, onProgress)
+    } catch (err) {
+      inFlight.delete(id)
+      throw err
+    }
+    void pending
       .then(() => emit({ id, received: last.received, total: last.total, done: true }))
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
         emit({ id, received: last.received, total: last.total, done: true, error: message })
+      })
+      .finally(() => {
+        inFlight.delete(id)
       })
   })
   ipc.handle(IPC.modelsImport, async (_event, payload) => {
@@ -428,7 +451,8 @@ export interface AppPathsDeps {
 /**
  * 存储设置 IPC（Plan 4 T7）：
  * - `app:paths` 返回模型/导出/用户数据目录；
- * - `app:openDir` 仅放行这三个已知目录（白名单，防任意路径打开），先建目录再 shell.openPath。
+ * - `app:openDir` 仅放行这三个已知目录（白名单，防任意路径打开），先建目录再 shell.openPath；
+ *   openPath 以非空错误串表示失败 → 抛出，让渲染进程 toast 提示（不静默吞掉）。
  */
 export function bindAppPaths(ipc: IpcHandleLike, deps: AppPathsDeps): void {
   const allowed = new Set<string>(Object.values(deps.paths))
@@ -436,7 +460,8 @@ export function bindAppPaths(ipc: IpcHandleLike, deps: AppPathsDeps): void {
   ipc.handle(IPC.appOpenDir, async (_event, path) => {
     if (typeof path !== 'string' || !allowed.has(path)) throw new Error('invalid dir')
     if (deps.mkdir) await deps.mkdir(path)
-    await deps.shell.openPath(path)
+    const error = await deps.shell.openPath(path)
+    if (typeof error === 'string' && error.length > 0) throw new Error(error)
   })
 }
 

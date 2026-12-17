@@ -362,6 +362,68 @@ describe('bindModels 下载/导入/删除（Plan 4 T7）', () => {
     expect(models.importLocal).toHaveBeenCalledTimes(1)
   })
 
+  it('进度按整数百分比节流：同百分比重复回调不广播，done 始终广播最新值', async () => {
+    const ipc = fakeIpc()
+    const events: Array<{ channel: string; payload: unknown }> = []
+    let resolveDownload!: () => void
+    const download = vi.fn<
+      (id: ModelId, onProgress?: (p: DownloadProgress) => void) => Promise<void>
+    >((_id, onProgress) => {
+      for (const p of [
+        { received: 1, total: 10 }, // 10%
+        { received: 2, total: 10 }, // 20%
+        { received: 2, total: 10 }, // 20% 重复 → 节流
+        { received: 3, total: 10 }, // 30%
+        { received: 3, total: 10 } // 30% 重复 → 节流
+      ]) {
+        onProgress?.(p)
+      }
+      return new Promise<void>((resolve) => {
+        resolveDownload = resolve
+      })
+    })
+    bindModels(
+      ipc,
+      { list: vi.fn(async () => [] as ModelStatus[]), download },
+      { broadcast: (channel, payload) => events.push({ channel, payload }) }
+    )
+
+    await ipc.invoke(IPC.modelsDownload, { id: 'whisper-base' })
+    expect(events.map((event) => (event.payload as { received: number }).received)).toEqual([
+      1, 2, 3
+    ])
+
+    resolveDownload()
+    await flush()
+    // 最终事件不受节流影响，携带最后一次进度
+    expect(events.at(-1)).toEqual({
+      channel: IPC.modelsProgress,
+      payload: { id: 'whisper-base', received: 3, total: 10, done: true }
+    })
+  })
+
+  it('同一 id 下载在途时再次发起被拒绝；settle 后可重新下载', async () => {
+    const ipc = fakeIpc()
+    const models = fakeModels()
+    bindModels(ipc, models, { broadcast: () => undefined })
+
+    await ipc.invoke(IPC.modelsDownload, { id: 'whisper-base' })
+    expect(models.download).toHaveBeenCalledTimes(1)
+
+    await expect(ipc.invoke(IPC.modelsDownload, { id: 'whisper-base' })).rejects.toThrow(
+      'download already in progress'
+    )
+    expect(models.download).toHaveBeenCalledTimes(1)
+
+    models.resolveDownload()
+    await flush()
+    // settle 后守卫释放 → 可再次下载
+    await expect(ipc.invoke(IPC.modelsDownload, { id: 'whisper-base' })).resolves.toBeUndefined()
+    expect(models.download).toHaveBeenCalledTimes(2)
+    models.resolveDownload()
+    await flush()
+  })
+
   it('models:remove 校验 id 后删除', async () => {
     const ipc = fakeIpc()
     const models = fakeModels()
@@ -395,6 +457,16 @@ describe('bindAppPaths（Plan 4 T7 存储设置）', () => {
     await expect(ipc.invoke(IPC.appOpenDir, 'C:/Windows')).rejects.toThrow('invalid dir')
     await expect(ipc.invoke(IPC.appOpenDir, 42)).rejects.toThrow('invalid dir')
     expect(shell.openPath).toHaveBeenCalledTimes(1)
+  })
+
+  it('shell.openPath 返回非空错误串时抛出（UI toast 提示）', async () => {
+    const ipc = fakeIpc()
+    const shell = { openPath: vi.fn(async () => 'Failed to open path') }
+    bindAppPaths(ipc, { paths, shell })
+
+    await expect(ipc.invoke(IPC.appOpenDir, paths.exportsDir)).rejects.toThrow(
+      'Failed to open path'
+    )
   })
 })
 

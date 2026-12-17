@@ -389,6 +389,44 @@ describe('createModelManager.download', () => {
       await rm(fixture.parent, { recursive: true, force: true })
     }
   )
+  it.skipIf(!hasTar)(
+    '归档下载：解包失败不学习 hash 且保留归档供重试，修正内容后重下成功',
+    async () => {
+      const fixture = await buildTarFixture()
+      payload = Buffer.from('this is definitely not a tar.bz2 archive')
+      const dir = await freshDir()
+      const entry = testEntry({
+        id: 'sensevoice',
+        kind: 'asr',
+        fileName: 'model.onnx',
+        dirName: 'asr-fixture',
+        bytes: payload.length
+      })
+      const mm = createModelManager(dir, { catalog: [entry] })
+
+      // 坏内容：解包失败 → 拒绝；不得学习 hash（否则后续正确归档会被 sha 拒绝）
+      await expect(mm.download('sensevoice')).rejects.toThrow(/tar extraction/)
+      expect(existsSync(join(dir, '.hashes.json'))).toBe(false)
+      // 失败保留归档（供重试），目标目录未建立
+      expect(existsSync(join(dir, 'sensevoice.tar.bz2'))).toBe(true)
+      expect(existsSync(join(dir, 'asr-fixture'))).toBe(false)
+
+      // 修正内容后重下成功：解包、学习归档 hash、删除归档
+      payload = fixture.archive
+      await createModelManager(dir, { catalog: [entry] }).download('sensevoice')
+      const target = join(dir, 'asr-fixture')
+      expect((await readFile(join(target, 'model.onnx'))).toString()).toBe('onnx-model-bytes')
+      expect(existsSync(join(dir, 'sensevoice.tar.bz2'))).toBe(false)
+      const hashes = JSON.parse(await readFile(join(dir, '.hashes.json'), 'utf8')) as Record<
+        string,
+        string
+      >
+      expect(hashes['sensevoice']).toBe(sha256Hex(fixture.archive))
+
+      await rm(dir, { recursive: true, force: true })
+      await rm(fixture.parent, { recursive: true, force: true })
+    }
+  )
 })
 
 describe('createModelManager.importLocal', () => {
@@ -425,4 +463,46 @@ describe('createModelManager.importLocal', () => {
     expect(existsSync(join(dir, 'test-model.bin'))).toBe(true)
     await rm(base, { recursive: true, force: true })
   })
+
+  it.skipIf(!hasTar)(
+    '归档导入先解包校验后学习：坏内容导入拒绝且不污染 hash，随后正确导入成功',
+    async () => {
+      const fixture = await buildTarFixture()
+      const dir = await freshDir()
+      const entry = testEntry({
+        id: 'sensevoice',
+        kind: 'asr',
+        fileName: 'model.onnx',
+        dirName: 'asr-fixture',
+        bytes: fixture.archive.length
+      })
+      const mm = createModelManager(dir, { catalog: [entry] })
+
+      // 1) 错误内容（非 tar.bz2）：解包失败 → 拒绝；此时绝不能学习 hash
+      //    （旧实现在解包前学习，会把坏内容 hash 写入 .hashes.json，后续正确导入被 sha 拒绝）
+      const bad = join(dir, 'bad.tar.bz2')
+      writeFileSync(bad, 'not an archive')
+      await expect(mm.importLocal('sensevoice', bad)).rejects.toThrow(/tar extraction/)
+      expect(existsSync(join(dir, '.hashes.json'))).toBe(false)
+      // 失败保留归档副本供重试
+      expect(existsSync(join(dir, 'sensevoice.tar.bz2'))).toBe(true)
+      expect(existsSync(join(dir, 'asr-fixture'))).toBe(false)
+
+      // 2) 正确归档导入成功（未学习 → 无 sha 前置拒绝），学习归档 hash
+      const good = join(fixture.parent, 'fixture.tar.bz2')
+      await mm.importLocal('sensevoice', good)
+      const target = join(dir, 'asr-fixture')
+      expect((await readFile(join(target, 'model.onnx'))).toString()).toBe('onnx-model-bytes')
+      expect(existsSync(join(target, 'tokens.txt'))).toBe(true)
+      expect(existsSync(join(dir, 'sensevoice.tar.bz2'))).toBe(false)
+      const hashes = JSON.parse(await readFile(join(dir, '.hashes.json'), 'utf8')) as Record<
+        string,
+        string
+      >
+      expect(hashes['sensevoice']).toBe(sha256Hex(fixture.archive))
+
+      await rm(dir, { recursive: true, force: true })
+      await rm(fixture.parent, { recursive: true, force: true })
+    }
+  )
 })

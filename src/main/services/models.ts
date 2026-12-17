@@ -292,8 +292,26 @@ async function downloadFromSource(
 }
 
 /**
- * 完成落盘：流式校验（已知 hash/已学习 hash）或学习哨兵 hash，
- * 通过后原子 rename .part → 最终文件。
+ * 校验 .part 内容 hash：已知/已学习 hash 必须一致（不一致删除 .part）；
+ * 哨兵尚未学习时只返回 actual，由调用方在**内容可用后**再学习（不在这里落盘）。
+ */
+async function checkPartHash(
+  entry: ModelEntry,
+  partPath: string,
+  cache: HashCache
+): Promise<{ actual: string; expected: string | null }> {
+  const actual = await hashFile(partPath)
+  const expected = resolveExpectedSha(entry, cache)
+  if (expected !== null && actual !== expected) {
+    await rm(partPath, { force: true })
+    throw new Error(`sha256 mismatch for ${entry.id}: expected ${expected}, got ${actual}`)
+  }
+  return { actual, expected }
+}
+
+/**
+ * 单文件完成落盘：流式校验（已知 hash/已学习 hash）或学习哨兵 hash，
+ * 通过后原子 rename .part → 最终文件。单文件无后续解包校验，学习即完成。
  */
 async function finalizePart(
   dir: string,
@@ -302,14 +320,8 @@ async function finalizePart(
   finalPath: string,
   cache: HashCache
 ): Promise<void> {
-  const actual = await hashFile(partPath)
-  const expected = resolveExpectedSha(entry, cache)
-  if (expected !== null) {
-    if (actual !== expected) {
-      await rm(partPath, { force: true })
-      throw new Error(`sha256 mismatch for ${entry.id}: expected ${expected}, got ${actual}`)
-    }
-  } else {
+  const { actual, expected } = await checkPartHash(entry, partPath, cache)
+  if (expected === null) {
     cache[entry.id] = actual
     await saveHashCache(dir, cache)
   }
@@ -426,24 +438,72 @@ export function createModelManager(
   }
 
   /**
-   * 归档下载落盘 + 解包：下载 .part → hash 校验/学习 → 重命名为
-   * `<modelsDir>/<id>.tar.bz2` → 解包 staging → 校验激活 → 原子替换目录 → 删除归档。
+   * 归档安装（下载/导入共用）：解包 staging → 校验激活 → 原子替换目录 →
+   * （哨兵）学习归档 hash → 删除归档。
+   *
+   * Ruling（Fix round 1）：**先解包校验、后学习 hash**。坏内容不得写入
+   * `.hashes.json`（否则后续正确归档会被 sha 拒绝，永久污染）；解包/校验失败
+   * 保留归档文件供重试，仅完整成功后删除。
+   */
+  async function installArchive(
+    entry: ModelEntry,
+    archivePath: string,
+    cache: HashCache,
+    /** 哨兵模式本次实际归档 hash；已知/已学习 hash 时为 null（无需学习） */
+    learnSha: string | null
+  ): Promise<void> {
+    const dirName = entry.dirName as string
+    const targetDir = join(modelsDir, dirName)
+    const stagingDir = join(modelsDir, `.staging-${entry.id}`)
+    await rm(stagingDir, { recursive: true, force: true })
+    let learned = false
+    try {
+      await extractArchive(archivePath, stagingDir)
+      if (!(await dirModelState(stagingDir)).present) {
+        throw new Error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
+      }
+      await rm(targetDir, { recursive: true, force: true })
+      await rename(stagingDir, targetDir)
+      if (learnSha !== null) {
+        cache[entry.id] = learnSha
+        await saveHashCache(modelsDir, cache)
+        learned = true
+      }
+    } catch (err) {
+      // 失败：不学习；若本次已写入学习值则回滚（防御性，正常路径不会先写）
+      if (learned) {
+        delete cache[entry.id]
+        await saveHashCache(modelsDir, cache).catch(() => undefined)
+      }
+      await rm(stagingDir, { recursive: true, force: true })
+      throw err
+    }
+    await rm(stagingDir, { recursive: true, force: true })
+    // 仅完整成功后删除归档（失败保留供重试）
+    await rm(archivePath, { force: true })
+  }
+
+  /**
+   * 归档下载落盘 + 解包：下载 .part → hash 校验（哨兵仅计算不学习）→ 重命名为
+   * `<modelsDir>/<id>.tar.bz2` → installArchive（解包校验后原子替换并学习/删除归档）。
    */
   async function downloadArchive(
     entry: ModelEntry,
     cache: HashCache,
     onProgress?: (p: DownloadProgress) => void
   ): Promise<void> {
-    const dirName = entry.dirName as string
-    const targetDir = join(modelsDir, dirName)
+    const targetDir = join(modelsDir, entry.dirName as string)
     if ((await dirModelState(targetDir)).present) return
     const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
     const partPath = `${archivePath}.part`
     let lastError: Error | null = null
+    let learnSha: string | null = null
     for (const url of entry.urls) {
       try {
         await downloadFromSource(url, partPath, entry.bytes, onProgress)
-        await finalizePart(modelsDir, entry, partPath, archivePath, cache)
+        const { actual, expected } = await checkPartHash(entry, partPath, cache)
+        learnSha = expected === null ? actual : null
+        await rename(partPath, archivePath)
         lastError = null
         break
       } catch (err) {
@@ -453,19 +513,7 @@ export function createModelManager(
     if (lastError !== null) {
       throw new Error(`all sources failed for ${entry.id}: ${lastError.message}`)
     }
-    const stagingDir = join(modelsDir, `.staging-${entry.id}`)
-    await rm(stagingDir, { recursive: true, force: true })
-    try {
-      await extractArchive(archivePath, stagingDir)
-      if (!(await dirModelState(stagingDir)).present) {
-        throw new Error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
-      }
-      await rm(targetDir, { recursive: true, force: true })
-      await rename(stagingDir, targetDir)
-    } finally {
-      await rm(stagingDir, { recursive: true, force: true })
-      await rm(archivePath, { force: true })
-    }
+    await installArchive(entry, archivePath, cache, learnSha)
   }
 
   async function download(
@@ -514,31 +562,20 @@ export function createModelManager(
     await mkdir(modelsDir, { recursive: true })
     const cache = await loadHashCache(modelsDir)
     if (entry.dirName !== undefined) {
-      // 归档模型：导入的必须是 tar.bz2 归档，校验 hash 后解包
-      const dirName = entry.dirName
-      const targetDir = join(modelsDir, dirName)
+      // 归档模型：导入的必须是 tar.bz2 归档；先校验 hash（哨兵仅计算），解包校验成功后才学习
       const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
       const archivePart = `${archivePath}.part`
       await copyFile(filePath, archivePart)
+      let learnSha: string | null
       try {
-        await finalizePart(modelsDir, entry, archivePart, archivePath, cache)
-        const stagingDir = join(modelsDir, `.staging-${entry.id}`)
-        await rm(stagingDir, { recursive: true, force: true })
-        try {
-          await extractArchive(archivePath, stagingDir)
-          if (!(await dirModelState(stagingDir)).present) {
-            throw new Error(`imported archive for ${entry.id} is missing *.onnx or tokens.txt`)
-          }
-          await rm(targetDir, { recursive: true, force: true })
-          await rename(stagingDir, targetDir)
-        } finally {
-          await rm(stagingDir, { recursive: true, force: true })
-          await rm(archivePath, { force: true })
-        }
+        const { actual, expected } = await checkPartHash(entry, archivePart, cache)
+        learnSha = expected === null ? actual : null
+        await rename(archivePart, archivePath)
       } catch (err) {
         await rm(archivePart, { force: true })
         throw err
       }
+      await installArchive(entry, archivePath, cache, learnSha)
       return
     }
     const finalPath = join(modelsDir, entry.fileName)

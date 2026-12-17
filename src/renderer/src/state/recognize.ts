@@ -26,7 +26,8 @@ export interface RecognizeFile {
 
 /**
  * 引擎下拉项：后端 recognition:engines（可用性真相）+ models:list 资产提示。
- * whisper-* 引擎的模型文件探测不在 engines 端点内，用 modelPresent 补充展示。
+ * whisper-* / sherpa ASR（sensevoice、paraformer-zh）的模型文件探测不在 engines 端点内，
+ * 用 modelPresent 补充展示（缺失时 params-panel 显示本地化 modelHint）。
  */
 export interface EngineMeta extends EngineStatus {
   modelPresent?: boolean
@@ -208,13 +209,18 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
           // 资产提示是增强信息：失败不阻塞引擎列表
           window.aurora.models.list().catch((): ModelStatus[] => [])
         ])
-        const whisperPresent = new Map<string, boolean>(
-          models.filter((m) => m.kind === 'whisper').map((m) => [m.id, m.present])
+        // catalog 模型引擎（whisper-* + sherpa ASR）用同一份 models.list 探测资产
+        const modelPresence = new Map<string, boolean>(
+          models
+            .filter((m) => m.kind === 'whisper' || m.kind === 'asr')
+            .map((m) => [m.id, m.present])
         )
         set({
           engines: statuses.map((status) =>
-            status.id.startsWith('whisper-')
-              ? { ...status, modelPresent: whisperPresent.get(status.id) ?? false }
+            status.id.startsWith('whisper-') ||
+            status.id === 'sensevoice' ||
+            status.id === 'paraformer-zh'
+              ? { ...status, modelPresent: modelPresence.get(status.id) ?? false }
               : { ...status }
           )
         })

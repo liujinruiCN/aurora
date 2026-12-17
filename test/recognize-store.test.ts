@@ -16,6 +16,8 @@ function makeFakeAurora() {
       cancel: vi.fn(async (_jobId: string) => undefined),
       engines: vi.fn(async () => [
         { id: 'whisper-base' as const, label: 'Whisper base', available: true },
+        { id: 'sensevoice' as const, label: 'SenseVoice', available: true, approxTimeline: true },
+        { id: 'paraformer-zh' as const, label: 'Paraformer zh', available: true },
         { id: 'text' as const, label: 'Text import', available: true },
         { id: 'ocr' as const, label: 'OCR', available: false, reason: 'missing language packs' }
       ]),
@@ -37,6 +39,24 @@ function makeFakeAurora() {
           present: true,
           sizeBytes: 147951465,
           mtimeMs: 1
+        },
+        {
+          id: 'sensevoice' as const,
+          kind: 'asr' as const,
+          fileName: 'model.int8.onnx',
+          path: 'D:/models/sensevoice',
+          present: true,
+          sizeBytes: 100,
+          mtimeMs: 2
+        },
+        {
+          id: 'paraformer-zh' as const,
+          kind: 'asr' as const,
+          fileName: 'model.int8.onnx',
+          path: 'D:/models/paraformer-zh',
+          present: false,
+          sizeBytes: null,
+          mtimeMs: null
         }
       ])
     }
@@ -99,9 +119,13 @@ describe('useRecognizeStore', () => {
     expect(fake.aurora.recognition.onEvent).toHaveBeenCalledTimes(1)
 
     const engines = useRecognizeStore.getState().engines
-    expect(engines).toHaveLength(3)
+    expect(engines).toHaveLength(5)
     // whisper-base：engines 未探测模型文件 → 用 models.list present 提示
     expect(engines.find((e) => e.id === 'whisper-base')?.modelPresent).toBe(true)
+    // sherpa 质量 ASR（sensevoice/paraformer-zh）同用 models.list 资产探测：
+    // 缺模型时 params-panel 显示本地化 recognize.modelHint 而非后端英文 reason
+    expect(engines.find((e) => e.id === 'sensevoice')?.modelPresent).toBe(true)
+    expect(engines.find((e) => e.id === 'paraformer-zh')?.modelPresent).toBe(false)
     // ocr：后端原因透传
     expect(engines.find((e) => e.id === 'ocr')).toMatchObject({
       available: false,
