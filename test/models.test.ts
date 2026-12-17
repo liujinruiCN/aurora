@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -18,9 +18,12 @@ let server: Server
 let port = 0
 let payload: Buffer = Buffer.from('')
 const servedRanges: string[] = []
+/** 单个用例可注入的自定义响应；返回 true 表示已处理（用于 416 / Content-Range 自愈测试） */
+let handlerOverride: ((req: IncomingMessage, res: ServerResponse) => boolean) | null = null
 
 beforeAll(async () => {
   server = createServer((req, res) => {
+    if (handlerOverride?.(req, res)) return
     const range = req.headers.range
     if (range) servedRanges.push(range)
     const start = range ? Number(/^bytes=(\d+)-$/.exec(range)?.[1] ?? 0) : 0
@@ -190,6 +193,85 @@ describe('createModelManager.download', () => {
     )
     expect(servedRanges).toContain('bytes=6-')
     expect((await readFile(file)).toString()).toBe(payload.toString())
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('Range 请求得到 416 时删除 .part 并同源整包重下（无 Range），学习 hash', async () => {
+    payload = Buffer.from('heal-416-payload')
+    const dir = await freshDir()
+    const file = join(dir, 'test-model.bin')
+    writeFileSync(`${file}.part`, Buffer.from('stale')) // 残包 → 客户端会带 Range，触发 416
+    const seen: string[] = []
+    handlerOverride = (req, res) => {
+      const range = req.headers.range
+      seen.push(range ?? 'none')
+      if (range) {
+        res.writeHead(416, { 'content-range': `bytes */${payload.length}` })
+        res.end()
+        return true
+      }
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(payload.length)
+      })
+      res.end(payload)
+      return true
+    }
+    try {
+      await createModelManager(dir, { catalog: [testEntry({ bytes: payload.length })] }).download(
+        'whisper-base'
+      )
+    } finally {
+      handlerOverride = null
+    }
+    // 第一次带 Range（416）→ 删除 .part 后同一源无 Range 整包重下
+    expect(seen).toEqual(['bytes=5-', 'none'])
+    expect((await readFile(file)).toString()).toBe(payload.toString())
+    expect(existsSync(`${file}.part`)).toBe(false)
+    const hashes = JSON.parse(await readFile(join(dir, '.hashes.json'), 'utf8')) as Record<
+      string,
+      string
+    >
+    expect(hashes['whisper-base']).toBe(sha256Hex(payload))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('206 的 Content-Range 起点与 .part 不符时删除 .part 并整包重下（无 Range）', async () => {
+    payload = Buffer.from('heal-content-range-payload')
+    const dir = await freshDir()
+    const file = join(dir, 'test-model.bin')
+    writeFileSync(`${file}.part`, payload) // 残包已满长 → 客户端带 Range
+    const seen: string[] = []
+    handlerOverride = (req, res) => {
+      const range = req.headers.range
+      seen.push(range ?? 'none')
+      if (range) {
+        // 声称从字节 0 开始（与本地 .part 长度不符），客户端不得直接追加
+        res.writeHead(206, {
+          'content-type': 'application/octet-stream',
+          'content-length': String(payload.length),
+          'content-range': `bytes 0-${payload.length - 1}/${payload.length}`
+        })
+        res.end(payload)
+        return true
+      }
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(payload.length)
+      })
+      res.end(payload)
+      return true
+    }
+    try {
+      await createModelManager(dir, { catalog: [testEntry({ bytes: payload.length })] }).download(
+        'whisper-base'
+      )
+    } finally {
+      handlerOverride = null
+    }
+    expect(seen).toEqual([`bytes=${payload.length}-`, 'none'])
+    expect((await readFile(file)).toString()).toBe(payload.toString())
+    expect(existsSync(`${file}.part`)).toBe(false)
     await rm(dir, { recursive: true, force: true })
   })
 })

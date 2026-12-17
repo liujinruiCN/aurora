@@ -77,10 +77,10 @@ function fetchFfmpeg() {
 // ---------------------------------------------------------------------------
 const WHISPER_DIR = join(dest, 'whisper')
 const WHISPER_SOURCES = [
-  'https://ghproxy.net/https://github.com/ggerganov/whisper.cpp/releases/latest/download/whisper-blas-bin-x64.zip',
   'https://ghproxy.net/https://github.com/ggerganov/whisper.cpp/releases/download/v1.9.1/whisper-blas-bin-x64.zip',
-  'https://github.com/ggerganov/whisper.cpp/releases/latest/download/whisper-blas-bin-x64.zip',
-  'https://github.com/ggerganov/whisper.cpp/releases/download/v1.9.1/whisper-blas-bin-x64.zip'
+  'https://github.com/ggerganov/whisper.cpp/releases/download/v1.9.1/whisper-blas-bin-x64.zip',
+  'https://ghproxy.net/https://github.com/ggerganov/whisper.cpp/releases/latest/download/whisper-blas-bin-x64.zip',
+  'https://github.com/ggerganov/whisper.cpp/releases/latest/download/whisper-blas-bin-x64.zip'
 ]
 // 控制器预取路径（git bash /tmp 即系统 temp）；存在则优先解压、用毕删除
 const PREFETCHED_ZIP = join(tmpdir(), 'whisper-bin.zip')

@@ -172,6 +172,23 @@ function openUrl(url: string, rangeStart: number, hops: number): Promise<Incomin
   })
 }
 
+/**
+ * 本地 .part 与服务端状态不一致（HTTP 416，或 206 的 Content-Range 起点 ≠ .part 大小）：
+ * 残包已失效，继续追加会拼出损坏文件，需删除后同源整包重下。
+ */
+class StaleResumeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'StaleResumeError'
+  }
+}
+
+/** 解析 `bytes 123-456/789` 的起点；缺失或无法解析返回 null */
+function contentRangeStart(header: string | undefined): number | null {
+  const match = header === undefined ? null : /^bytes\s+(\d+)-/i.exec(header)
+  return match ? Number(match[1]) : null
+}
+
 /** 下载单个 URL 到 .part（Range 续传；200 覆盖模式） */
 async function downloadTo(
   url: string,
@@ -187,8 +204,20 @@ async function downloadTo(
   }
   const res = await openUrl(url, start, 0)
   const code = res.statusCode ?? 0
+  if (code === 416) {
+    // Range 越界（如残包已满长）→ 交给上层删 .part 后整包重下
+    res.resume()
+    throw new StaleResumeError(`HTTP 416 resuming at byte ${start}: ${url}`)
+  }
   if (code === 206) {
-    // 续传：从 start 追加
+    // 续传：Content-Range 起点必须与本地 .part 大小一致
+    const serverStart = contentRangeStart(res.headers['content-range'])
+    if (start > 0 && serverStart !== start) {
+      res.resume()
+      throw new StaleResumeError(
+        `content-range start ${String(serverStart)} != .part size ${start}: ${url}`
+      )
+    }
   } else if (code === 200) {
     start = 0 // 服务器忽略 Range（或本来无 .part）→ 全量覆盖
   } else {
@@ -226,6 +255,25 @@ async function downloadTo(
       resolve()
     })
   })
+}
+
+/**
+ * 单源下载（残包自愈）：416 / Content-Range 起点不符时删除 .part，
+ * 同一源无 Range 头整包重下一次；重试仍失败才交给下一源兜底。
+ */
+async function downloadFromSource(
+  url: string,
+  partPath: string,
+  fallbackTotal: number,
+  onProgress?: (p: DownloadProgress) => void
+): Promise<void> {
+  try {
+    await downloadTo(url, partPath, fallbackTotal, onProgress)
+  } catch (err) {
+    if (!(err instanceof StaleResumeError)) throw err
+    await rm(partPath, { force: true })
+    await downloadTo(url, partPath, fallbackTotal, onProgress)
+  }
 }
 
 /**
@@ -318,7 +366,7 @@ export function createModelManager(
     let lastError: Error | null = null
     for (const url of entry.urls) {
       try {
-        await downloadTo(url, partPath, entry.bytes, onProgress)
+        await downloadFromSource(url, partPath, entry.bytes, onProgress)
         await finalizePart(modelsDir, entry, partPath, finalPath, cache)
         return
       } catch (err) {
