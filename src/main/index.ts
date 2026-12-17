@@ -1,5 +1,7 @@
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, ipcMain, session } from 'electron'
 import { join } from 'node:path'
+import { bindApp, bindSettings } from './ipc'
+import { createSettingsService } from './services/settings'
 
 const isDev = !!process.env['ELECTRON_RENDERER_URL']
 
@@ -33,6 +35,14 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.whenReady().then(() => {
+    const settings = createSettingsService(join(app.getPath('userData'), 'aurora'))
+    bindSettings(ipcMain, settings)
+    bindApp(ipcMain, {
+      name: 'Aurora',
+      version: app.getVersion(),
+      platform: process.platform,
+      isDev
+    })
     if (!isDev) {
       session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
         cb({
