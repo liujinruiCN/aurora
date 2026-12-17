@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 import { createPcmEngine } from '../src/renderer/src/lib/playback/pcm-engine'
+import type { PlaybackState } from '../src/renderer/src/lib/playback/types'
 import type { MediaInfo } from '../src/shared/media'
 
 const info: MediaInfo = {
@@ -10,6 +11,7 @@ const info: MediaInfo = {
 
 function fakeCtx() {
   const sources: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; buffer: unknown; playbackRate: { value: number }; onended: (() => void) | null }[] = []
+  const buffers: { length: number; duration: number; copyToChannel: ReturnType<typeof vi.fn<(data: Float32Array, channel: number, offset: number) => void>> }[] = []
   const ctx = {
     sampleRate: 48000,
     currentTime: 0,
@@ -17,18 +19,22 @@ function fakeCtx() {
     resume: vi.fn(async () => {}),
     suspend: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
-    createBuffer: (ch: number, len: number, rate: number) => ({
-      numberOfChannels: ch, length: len, sampleRate: rate, duration: len / rate,
-      getChannelData: (i: number) => new Float32Array(len).fill(i === 0 ? 0.5 : 0.25),
-      copyToChannel: vi.fn()
-    }),
+    createBuffer: (ch: number, len: number, rate: number) => {
+      const buf = {
+        numberOfChannels: ch, length: len, sampleRate: rate, duration: len / rate,
+        getChannelData: (i: number) => new Float32Array(len).fill(i === 0 ? 0.5 : 0.25),
+        copyToChannel: vi.fn((_data: Float32Array, _channel: number, _offset: number) => {})
+      }
+      buffers.push(buf)
+      return buf
+    },
     createBufferSource: () => {
       const s = { start: vi.fn(), stop: vi.fn(), buffer: null as unknown, playbackRate: { value: 1 }, onended: null as (() => void) | null, connect: vi.fn(), disconnect: vi.fn() }
       sources.push(s)
       return s
     }
   }
-  return { ctx: ctx as unknown as AudioContext, sources }
+  return { ctx: ctx as unknown as AudioContext, sources, buffers }
 }
 
 const decode = vi.fn(async () => ({ sampleRate: 48000, channels: 2, data: new ArrayBuffer(48000 * 2 * 4 * 10) }))
@@ -62,5 +68,65 @@ describe('createPcmEngine (E2)', () => {
     const { ctx } = fakeCtx()
     const engine = createPcmEngine({ audioContext: ctx, decode })
     expect(engine.ratePitchNote).toBe('pcm-varispeed')
+  })
+  it('自然结束只发一次 { playing:false, ended:true }，位置恰好停在 duration', async () => {
+    const { ctx, sources } = fakeCtx()
+    const engine = createPcmEngine({ audioContext: ctx, decode })
+    const states: PlaybackState[] = []
+    engine.subscribe((s) => states.push({ ...s }))
+    await engine.load({ path: info.path, url: '', info })
+    await engine.play()
+    const endedHandler = sources[0]!.onended
+    expect(typeof endedHandler).toBe('function')
+    ;(ctx as unknown as { currentTime: number }).currentTime = 10
+    endedHandler!()
+    expect(engine.getDuration()).toBeGreaterThan(0)
+    expect(engine.getPosition()).toBe(engine.getDuration())
+    expect(states).toEqual([{ playing: true, ended: false }, { playing: false, ended: true }])
+    // 处理器已置空且状态已非 playing：再次触发也不再发任何状态
+    expect(sources[0]!.onended).toBeNull()
+    endedHandler!()
+    expect(states).toHaveLength(2)
+  })
+  it('seek 重建 source 后旧 source 的 onended 被忽略', async () => {
+    const { ctx, sources } = fakeCtx()
+    const engine = createPcmEngine({ audioContext: ctx, decode })
+    const states: PlaybackState[] = []
+    engine.subscribe((s) => states.push({ ...s }))
+    await engine.load({ path: info.path, url: '', info })
+    await engine.play()
+    const staleEnded = sources[0]!.onended
+    expect(typeof staleEnded).toBe('function')
+    engine.seek(3)
+    expect(sources[0]!.stop).toHaveBeenCalled()
+    expect(sources).toHaveLength(2)
+    const before = states.length
+    staleEnded!()
+    expect(states).toHaveLength(before)
+    expect(states.some((s) => s.ended)).toBe(false)
+    // 播放态未被旧 onended 冻结：时钟推进位置从 seek 点继续前进
+    expect(engine.getPosition()).toBeCloseTo(3)
+    ;(ctx as unknown as { currentTime: number }).currentTime = 2
+    expect(engine.getPosition()).toBeCloseTo(5)
+  })
+  it('解码交错立体声按声道拆分（L=+0.5 / R=-0.5）', async () => {
+    const { ctx, buffers } = fakeCtx()
+    const frames = 4
+    const interleaved = new Float32Array(frames * 2)
+    for (let i = 0; i < frames; i += 1) {
+      interleaved[i * 2] = 0.5
+      interleaved[i * 2 + 1] = -0.5
+    }
+    const stereoDecode = vi.fn(async () => ({ sampleRate: 48000, channels: 2, data: interleaved.buffer }))
+    const engine = createPcmEngine({ audioContext: ctx, decode: stereoDecode })
+    await engine.load({ path: info.path, url: '', info })
+    const buffer = buffers[0]!
+    const calls = buffer.copyToChannel.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(calls[0]![1]).toBe(0)
+    expect(calls[1]![1]).toBe(1)
+    expect(calls[0]![2]).toBe(0)
+    expect(Array.from(calls[0]![0])).toEqual([0.5, 0.5, 0.5, 0.5])
+    expect(Array.from(calls[1]![0])).toEqual([-0.5, -0.5, -0.5, -0.5])
   })
 })

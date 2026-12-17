@@ -22,9 +22,11 @@ const createDefaultContext = (): AudioContext => {
 /**
  * E2：基于 AudioContext + AudioBufferSourceNode 的播放时钟。
  * - AudioBufferSourceNode.playbackRate 倍速会改变音高 → ratePitchNote='pcm-varispeed'
- * - 位置 = anchor + (ctx.currentTime - anchorCtxTime) * rate，暂停冻结，clamp 到 duration
+ * - 位置 = anchor + (ctx.currentTime - anchorCtxTime) * rate，暂停冻结，clamp 到解码缓冲时长
  * - play/seek/setRate 重建 source（旧 source stop+disconnect）；generation 计数忽略旧 onended
- * - 自然结束（onended 且位置到达 duration）只发一次 { playing:false, ended:true }，seek 复位
+ * - 自然结束（当前 generation 的 onended）是权威信号：位置精确停在 duration，
+ *   只发一次 { playing:false, ended:true }，seek 复位
+ * - load 用 loadGeneration token：并发 load 时旧解码结果不会覆盖更新的 load
  */
 export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
   const decode = options.decode
@@ -40,6 +42,7 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
   let playing = false
   let ended = false
   let generation = 0
+  let loadGeneration = 0
   let disposed = false
   const subscribers = new Set<(state: PlaybackState) => void>()
 
@@ -85,16 +88,17 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
 
   const handleSourceEnded = (nodeGeneration: number, node: AudioBufferSourceNode): void => {
     if (disposed || nodeGeneration !== generation || !playing) return
-    // 自然结束：先取钳制后的位置，再冻结
-    anchor = getPosition()
+    // 自然结束是权威信号：当前 generation 结束即视为播完，冻结点精确停在 duration
+    node.onended = null
+    anchor = durationSec > 0 ? durationSec : getPosition()
     playing = false
+    ended = true
     if (source === node) source = null
     try {
       node.disconnect()
     } catch {
       // 已断开时忽略
     }
-    if (durationSec > 0 && anchor >= durationSec) ended = true
     emit()
   }
 
@@ -133,19 +137,21 @@ export function createPcmEngine(options: PcmEngineOptions): PlaybackClock {
   const load = async (src: MediaSource): Promise<void> => {
     if (disposed) throw new Error('playback clock disposed')
     const context = ensureContext()
-    // 重新加载：停旧 source、复位 anchor/generation/ended
+    // 重新加载：停旧 source、复位 anchor/ended；token 让并发 load 中先完成的旧解码失效
+    const token = ++loadGeneration
     stopSource()
     playing = false
     ended = false
     buffer = null
     anchor = 0
     anchorCtxTime = context.currentTime
-    durationSec = src.info.durationMs > 0 ? src.info.durationMs / 1000 : 0
+    durationSec = 0
     const result = await decode(src.path, context.sampleRate)
-    if (disposed) return
+    if (token !== loadGeneration || disposed) return
     const decoded = toAudioBuffer(context, result)
     buffer = decoded
-    if (durationSec <= 0 && decoded.duration > 0) durationSec = decoded.duration
+    // 解码缓冲是播放时长的唯一真相；info.durationMs 不作为本引擎的时长来源
+    durationSec = decoded.duration
   }
 
   const play = async (): Promise<void> => {
