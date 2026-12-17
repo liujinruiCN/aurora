@@ -13,6 +13,9 @@
   --color-faint: var(--text-faint);
   --color-accent: var(--accent);
   --color-accent-2: var(--accent-2);
+  --color-positive: var(--positive);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
   --radius-card: var(--radius-lg);
   --font-sans: 'Inter', 'Plus Jakarta Sans', system-ui, 'Microsoft YaHei', sans-serif;
 }
