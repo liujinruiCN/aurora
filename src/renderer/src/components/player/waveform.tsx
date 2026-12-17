@@ -50,16 +50,17 @@ export function Waveform({
     let height = 0
     let raf = 0
     let lastProgress = Number.NaN
-    let tokenTheme = ''
+    let tokenTheme: string | null = null
     let accent = FALLBACK_ACCENT
     let unplayed = FALLBACK_UNPLAYED
 
-    const refreshTokens = (): void => {
+    const refreshTokens = (): boolean => {
       const theme = document.documentElement.dataset.theme ?? ''
-      if (theme === tokenTheme) return
+      if (theme === tokenTheme) return false
       tokenTheme = theme
       accent = readToken('--accent', FALLBACK_ACCENT)
       unplayed = readToken('--border-strong', FALLBACK_UNPLAYED)
+      return true
     }
 
     const draw = (): void => {
@@ -102,9 +103,10 @@ export function Waveform({
     }
 
     const tick = (): void => {
+      const themeChanged = refreshTokens()
       const total = Math.max(durationRef.current, 0.001)
       const progress = Math.min(Math.max(getPositionRef.current() / total, 0), 1)
-      if (Number.isNaN(lastProgress) || Math.abs(progress - lastProgress) > 0.0005) {
+      if (themeChanged || Number.isNaN(lastProgress) || Math.abs(progress - lastProgress) > 0.0005) {
         lastProgress = progress
         draw()
       }
