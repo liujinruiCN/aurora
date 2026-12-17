@@ -12,6 +12,11 @@ export function resolveBinsDir(isPackaged: boolean, appPath: string, resourcesPa
   return isPackaged ? join(resourcesPath, 'bin') : join(appPath, 'resources', 'bin')
 }
 
+/** whisper 二进制整包解压在 binsDir/whisper/（whisper-cli.exe + 同级 dll） */
+export function whisperBinPath(binsDir: string): string {
+  return join(binsDir, 'whisper', 'whisper-cli.exe')
+}
+
 function probe(exe: string): Promise<BinCheck> {
   return new Promise((resolve) => {
     if (!existsSync(exe)) return resolve({ present: false, version: null, path: exe })

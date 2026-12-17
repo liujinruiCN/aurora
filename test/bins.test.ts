@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkBins, resolveBinsDir } from '../src/main/services/bins'
+import { checkBins, resolveBinsDir, whisperBinPath } from '../src/main/services/bins'
 
 describe('resolveBinsDir', () => {
   it('dev 取 appPath/resources/bin，packaged 取 resourcesPath/bin', () => {
     expect(resolveBinsDir(false, 'C:/app', 'C:/res')).toBe(join('C:/app', 'resources', 'bin'))
     expect(resolveBinsDir(true, 'C:/app', 'C:/res')).toBe(join('C:/res', 'bin'))
+  })
+})
+
+describe('whisperBinPath', () => {
+  it('whisper 整包目录下的 whisper-cli.exe', () => {
+    expect(whisperBinPath(join('C:/app', 'resources', 'bin'))).toBe(
+      join('C:/app', 'resources', 'bin', 'whisper', 'whisper-cli.exe')
+    )
   })
 })
 

@@ -9,3 +9,5 @@ playwright-report/
 test/.tmp-media/
 .superpowers/
 resources/bin/*.exe
+resources/bin/whisper/
+resources/models/
