@@ -61,3 +61,12 @@ describe('findWordIndex', () => {
     expect(findWordIndex(words, (mid.start + mid.end) / 2)).toBe(1)
   })
 })
+
+describe('blank line with spaces', () => {
+  it('空白分隔行不合并 cue', () => {
+    const doc = parseSrt('1\n00:00:01,000 --> 00:00:02,000\nHello\n \n2\n00:00:03,000 --> 00:00:04,000\nWorld\n')
+    expect(doc.segments).toHaveLength(2)
+    expect(doc.segments[0]!.text).toBe('Hello')
+    expect(doc.segments[1]!.text).toBe('World')
+  })
+})

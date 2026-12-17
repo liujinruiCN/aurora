@@ -7,7 +7,7 @@ export function normalizeTranscriptText(input: string): string {
 
 /** 以空行切分 cue 块 */
 export function splitBlocks(input: string): string[] {
-  return normalizeTranscriptText(input).split(/\n{2,}/)
+  return normalizeTranscriptText(input).split(/\n[ \t]*\n/)
 }
 
 /**
