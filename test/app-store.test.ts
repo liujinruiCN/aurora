@@ -31,4 +31,28 @@ describe('useAppStore', () => {
     expect(window.aurora.settings.patch).toHaveBeenCalledWith({ theme: 'light' })
     expect(document.documentElement.dataset.theme).toBe('light')
   })
+
+  it('hydrate 失败时回退默认设置而不阻塞启动', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    ;(globalThis as Record<string, unknown>)['window'] = {
+      aurora: {
+        settings: {
+          get: vi.fn(async () => {
+            throw new Error('boom')
+          })
+        }
+      }
+    }
+    document.documentElement.dataset.theme = 'light'
+    const { useAppStore } = await import('../src/renderer/src/state/app')
+    await expect(useAppStore.getState().hydrate()).resolves.toBeUndefined()
+    const state = useAppStore.getState()
+    expect(state.hydrated).toBe(true)
+    expect(state.settings).toEqual(DEFAULT_SETTINGS)
+    expect(state.settings?.theme).toBe('dark')
+    expect(state.settings?.language).toBe('zh-CN')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(errorSpy).toHaveBeenCalledWith('hydrate failed', expect.any(Error))
+    errorSpy.mockRestore()
+  })
 })

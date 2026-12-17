@@ -5,10 +5,12 @@ import { join } from 'node:path'
 
 // Ruling O: run against a fresh userData dir so persisted settings never leak in.
 function buildEnv(userDataDir: string): Record<string, string> {
-  const env: Record<string, string> = { AURORA_USER_DATA: userDataDir }
+  const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value
   }
+  // Assign after inheriting process.env so the fresh temp dir always wins.
+  env.AURORA_USER_DATA = userDataDir
   return env
 }
 
@@ -20,6 +22,14 @@ test('应用启动、主题与语言切换、路由可达', async () => {
     const window = await app.firstWindow()
     await expect(window.getByTestId('dash-greeting')).toBeVisible()
     await expect(window.getByTestId('stat-total')).toBeVisible()
+
+    // 打包构建走 file:// 加载，webRequest 注入 CSP 不生效，必须由构建期 meta 标签兜底
+    expect(
+      await window.evaluate<boolean>(
+        '!!document.querySelector(\'meta[http-equiv="Content-Security-Policy"]\')'
+      ),
+      'packaged build must ship the CSP meta tag (file:// loads bypass webRequest)'
+    ).toBe(true)
 
     // 用字符串表达式读取 DOM，避免 tsconfig.node 引入 DOM lib
     const currentTheme = (): Promise<string> =>

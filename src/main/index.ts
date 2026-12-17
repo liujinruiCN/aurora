@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import { bindApp, bindSettings } from './ipc'
 import { createSettingsService } from './services/settings'
 
-// Test-only: let e2e runs point userData at a disposable temp dir (hermetic settings).
-if (process.env['AURORA_USER_DATA']) {
+// Dev/e2e only: let unpackaged runs point userData at a disposable temp dir (hermetic settings).
+// Packaged builds deliberately ignore the variable so a stray env cannot redirect user data.
+if (!app.isPackaged && process.env['AURORA_USER_DATA']) {
   app.setPath('userData', process.env['AURORA_USER_DATA'])
 }
 
