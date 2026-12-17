@@ -8,6 +8,7 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
+    "test:whisper": "node scripts/run-whisper-it.mjs",
     "test:e2e": "npm run build && playwright test"
   },
   "devDependencies": {

@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { RecognitionOptions } from '@shared/recognition'
+import type { EngineId, RecognitionOptions } from '@shared/recognition'
 import type {
   ProviderInput,
+  ProviderRecognizeOptions,
   RecognitionProvider,
   RecognizeContext,
   SupportCheck
@@ -50,26 +51,10 @@ export interface WhisperProviderDeps {
   modelPath: string
   /** 输出 JSON 的临时目录（服务层创建/清理该目录） */
   tmpDir: string
+  /** 引擎标识（whisper-base / whisper-small …），缺省 `whisper-base` */
+  engineId?: EngineId
   /** 测试注入；默认 spawn 真实子进程 */
   run?: WhisperRun
-}
-
-/**
- * recognize 可选第三参数（RecognitionProvider 契约只给 input/ctx，
- * 语言与词级开关由服务层在调用点注入；缺省 `auto` + 保留词级时间）。
- */
-export interface WhisperRecognizeOptions {
-  language?: string
-  timestamps?: boolean
-}
-
-/** 比 RecognitionProvider 多一个可选 options 参数；仍可直接赋给 RecognitionProvider */
-export interface WhisperRecognitionProvider extends RecognitionProvider {
-  recognize(
-    input: ProviderInput,
-    ctx: RecognizeContext,
-    options?: WhisperRecognizeOptions
-  ): Promise<TranscriptDoc>
 }
 
 type Json = Record<string, unknown>
@@ -288,13 +273,14 @@ function createProcessRunner(binPath: string): WhisperRun {
  *
  * 契约：recognize 收到的 input 已是服务层预处理后的 **16kHz 单声道 wav**
  * （RecognitionService 负责 ffmpeg 抽取），本 provider 不再转码。
- * 调用点可通过可选第三参数传入 language/timestamps；缺省 `auto` 且保留词级时间。
+ * 调用点可通过 `opts`（ProviderRecognizeOptions）传入 language/timestamps；
+ * 缺省 `auto` 且保留词级时间。
  */
-export function createWhisperProvider(deps: WhisperProviderDeps): WhisperRecognitionProvider {
+export function createWhisperProvider(deps: WhisperProviderDeps): RecognitionProvider {
   const run = deps.run ?? createProcessRunner(deps.binPath)
 
   return {
-    id: 'whisper-base',
+    id: deps.engineId ?? 'whisper-base',
     label: 'Whisper Base',
     supports(options: RecognitionOptions): SupportCheck {
       if (!options.engine.startsWith('whisper')) {
@@ -305,7 +291,7 @@ export function createWhisperProvider(deps: WhisperProviderDeps): WhisperRecogni
     async recognize(
       input: ProviderInput,
       ctx: RecognizeContext,
-      options?: WhisperRecognizeOptions
+      opts?: ProviderRecognizeOptions
     ): Promise<TranscriptDoc> {
       if (input.kind !== 'media') {
         throw new Error(`whisper-cli provider only supports media input (got '${input.kind}')`)
@@ -314,7 +300,7 @@ export function createWhisperProvider(deps: WhisperProviderDeps): WhisperRecogni
       const outBase = join(deps.tmpDir, `whisper-${randomUUID()}`)
       const jsonPath = `${outBase}.json`
       const language =
-        options?.language !== undefined && options.language.length > 0 ? options.language : 'auto'
+        opts?.language !== undefined && opts.language.length > 0 ? opts.language : 'auto'
       const args = [
         '-m',
         deps.modelPath,
@@ -349,7 +335,7 @@ export function createWhisperProvider(deps: WhisperProviderDeps): WhisperRecogni
           )
         }
         const jsonText = await readFile(jsonPath, 'utf8')
-        return parseWhisperJson(jsonText, { timestamps: options?.timestamps ?? true })
+        return parseWhisperJson(jsonText, { timestamps: opts?.timestamps ?? true })
       } finally {
         await rm(jsonPath, { force: true }).catch(() => undefined)
       }

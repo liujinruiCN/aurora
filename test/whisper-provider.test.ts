@@ -18,6 +18,9 @@ const whisperModel = join(process.cwd(), 'resources', 'models', 'ggml-base.bin')
 const ffmpegBin = join(bins, 'ffmpeg.exe')
 const hasWhisperAssets =
   existsSync(whisperBin) && existsSync(whisperModel) && existsSync(ffmpegBin)
+// CPU 密集真跑：默认套件跳过，`npm run test:whisper`（scripts/run-whisper-it.mjs）置 1 解锁
+const whisperItEnabled = process.env['AURORA_RUN_WHISPER_IT'] === '1'
+const runWhisperIt = hasWhisperAssets && whisperItEnabled
 
 /** 构造 token（timestamps 字符串不参与解析，offsets 为毫秒整数） */
 function token(text: string, from: number, to: number, p: number): Record<string, unknown> {
@@ -300,7 +303,7 @@ describe('createWhisperProvider (injected run)', () => {
   })
 })
 
-describe.skipIf(!hasWhisperAssets)('whisper-cli provider (real run)', () => {
+describe.skipIf(!runWhisperIt)('whisper-cli provider (real run)', () => {
   it(
     '识别 2s 正弦 wav：pipeline 跑通、JSON 解析、进度与清理',
     async () => {

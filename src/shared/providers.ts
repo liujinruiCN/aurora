@@ -13,12 +13,22 @@ export interface RecognizeContext {
 /** supports() 结果：不支持时给出用户可读原因 */
 export type SupportCheck = { ok: true } | { ok: false; reason: string }
 
+/** recognize() 可选参数：识别语言与词级时间轴开关（provider 按需消费） */
+export interface ProviderRecognizeOptions {
+  language?: string
+  timestamps?: boolean
+}
+
 /** 识别 provider（whisper / text / ocr …） */
 export interface RecognitionProvider {
   id: EngineId
   label: string
   supports(opts: RecognitionOptions): SupportCheck
-  recognize(input: ProviderInput, ctx: RecognizeContext): Promise<TranscriptDoc>
+  recognize(
+    input: ProviderInput,
+    ctx: RecognizeContext,
+    opts?: ProviderRecognizeOptions
+  ): Promise<TranscriptDoc>
 }
 
 /** 合成结果：wav 路径、时长与词级时间轴（供提词器复用） */
