@@ -1,6 +1,9 @@
 import type { MediaInfo, PcmResult, PeaksResult } from './media'
 import type { PracticeRecord, PracticeReportInput } from './practice'
+import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognition'
 import type { AppSettings, DeepPartial } from './settings'
+import type { RecordEntry } from './library'
+import type { TranscriptDoc } from './transcript'
 
 export const IPC = {
   settingsGet: 'settings:get',
@@ -13,7 +16,14 @@ export const IPC = {
   transcriptRead: 'transcript:read',
   dialogOpen: 'dialog:open',
   dialogSave: 'dialog:save',
-  practiceReport: 'practice:report'
+  practiceReport: 'practice:report',
+  recognitionStart: 'recognition:start',
+  recognitionCancel: 'recognition:cancel',
+  recognitionEngines: 'recognition:engines',
+  recognitionPickOutputDir: 'recognition:pickOutputDir',
+  /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
+  recognitionEvent: 'recognition:event',
+  libraryUpdateTranscript: 'library:updateTranscript'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -64,6 +74,22 @@ export interface AuroraApi {
   practice: {
     /** 上报一次练习（主进程持久化到 practice.json 并返回落库记录） */
     report(input: PracticeReportInput): Promise<PracticeRecord>
+  }
+  recognition: {
+    /** 入队一次识别任务（单并发 FIFO），返回任务 id */
+    start(input: RecognitionStartInput): Promise<{ jobId: string }>
+    /** 取消当前运行或排队中的任务（事件流会收到 error(canceled)） */
+    cancel(jobId: string): Promise<void>
+    /** 引擎可用性列表（含 OCR 语言包缺失等原因） */
+    engines(): Promise<EngineStatus[]>
+    /** 选择输出目录（目录对话框；取消返回 null） */
+    pickOutputDir(): Promise<string | null>
+    /** 订阅识别事件广播，返回退订函数 */
+    onEvent(cb: (event: JobEvent) => void): () => void
+  }
+  library: {
+    /** 覆盖写转写正文并同步词数（结果面板段落编辑，Plan 3 T8） */
+    updateTranscript(recordId: string, doc: TranscriptDoc): Promise<RecordEntry>
   }
   file: {
     /**

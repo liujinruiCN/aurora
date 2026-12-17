@@ -1,3 +1,5 @@
+import type { MaterialEntry, RecordEntry } from './library'
+
 /** 识别后端：auto 由服务层按输入类型选择具体后端 */
 export type RecognitionBackend = 'auto' | 'text' | 'stt' | 'ocr'
 
@@ -21,4 +23,36 @@ export interface RecognitionOptions {
   punctuation: boolean
   normalizeText: boolean
   outputs: OutputFormat[]
+}
+
+/** 识别任务请求（IPC recognition:start 入参） */
+export interface RecognitionStartInput {
+  path: string
+  options: RecognitionOptions
+}
+
+/** 识别任务阶段：预处理 → 识别 → 后处理 → 入库/写出 → 完成 / 失败 */
+export type JobPhase = 'preprocess' | 'recognize' | 'post' | 'write' | 'done' | 'error'
+
+/**
+ * 识别任务事件（单并发队列；progress 恒在 0..1）。
+ * done 携带入库结果与输出文件路径；error 携带用户可读原因（取消时为 'canceled'）。
+ */
+export interface JobEvent {
+  jobId: string
+  phase: JobPhase
+  progress: number
+  record?: RecordEntry
+  material?: MaterialEntry
+  isNewMaterial?: boolean
+  outputs?: string[]
+  error?: string
+}
+
+/** 引擎可用性（recognition:engines）：available=false 时给出原因（如 OCR 语言包缺失） */
+export interface EngineStatus {
+  id: EngineId
+  label: string
+  available: boolean
+  reason?: string
 }

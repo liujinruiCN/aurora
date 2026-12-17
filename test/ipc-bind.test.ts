@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { bindMedia, bindSettings } from '../src/main/ipc'
+import { bindLibraryUpdate, bindMedia, bindRecognition, bindSettings } from '../src/main/ipc'
 import { createSettingsService } from '../src/main/services/settings'
+import type { LibraryService } from '../src/main/services/library'
+import type { RecognitionService } from '../src/main/services/recognition'
 import { IPC } from '../src/shared/ipc'
+import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -103,5 +106,105 @@ describe('bindMedia', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('bindRecognition', () => {
+  function options(): RecognitionOptions {
+    return {
+      engine: 'text',
+      language: 'en',
+      backend: 'auto',
+      diarize: false,
+      timestamps: true,
+      markUncertain: true,
+      punctuation: true,
+      normalizeText: true,
+      outputs: ['txt']
+    }
+  }
+
+  function fakeService() {
+    return {
+      enqueue: vi.fn(async (_input: { path: string; options: RecognitionOptions }) => ({ jobId: 'job-1' })),
+      cancel: vi.fn(),
+      engines: vi.fn(() => [{ id: 'text', label: 'Text import', available: true }]),
+      subscribe: vi.fn(() => () => undefined)
+    }
+  }
+
+  it('start 校验路径与选项形状后透传', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-recognition-'))
+    try {
+      const file = join(dir, 'a.txt')
+      await writeFile(file, 'hello\n', 'utf8')
+      const ipc = fakeIpc()
+      const svc = fakeService()
+      const dialog = { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })) }
+      bindRecognition(ipc, { service: svc as unknown as RecognitionService, dialog })
+
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: join(dir, 'missing.txt'), options: options() })
+      ).rejects.toThrow('invalid path')
+      await expect(ipc.invoke(IPC.recognitionStart, 42)).rejects.toThrow('invalid path')
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: { engine: 'text' } })
+      ).rejects.toThrow('invalid recognition options')
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: { ...options(), backend: 'bogus' } })
+      ).rejects.toThrow('invalid recognition options')
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: { ...options(), outputs: ['pdf'] } })
+      ).rejects.toThrow('invalid recognition options')
+
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: options() })
+      ).resolves.toEqual({ jobId: 'job-1' })
+      expect(svc.enqueue).toHaveBeenCalledWith({ path: file, options: options() })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('cancel 校验 jobId；engines 直通；pickOutputDir 走目录对话框', async () => {
+    const ipc = fakeIpc()
+    const svc = fakeService()
+    const dialog = { showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: ['D:/exports'] })) }
+    bindRecognition(ipc, { service: svc as unknown as RecognitionService, dialog })
+
+    await expect(ipc.invoke(IPC.recognitionCancel, 42)).rejects.toThrow('invalid job id')
+    await ipc.invoke(IPC.recognitionCancel, 'job-9')
+    expect(svc.cancel).toHaveBeenCalledWith('job-9')
+
+    expect(await ipc.invoke(IPC.recognitionEngines)).toEqual([
+      { id: 'text', label: 'Text import', available: true }
+    ])
+
+    expect(await ipc.invoke(IPC.recognitionPickOutputDir)).toBe('D:/exports')
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith({
+      properties: ['openDirectory', 'createDirectory']
+    })
+    dialog.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await ipc.invoke(IPC.recognitionPickOutputDir)).toBeNull()
+  })
+})
+
+describe('bindLibraryUpdate', () => {
+  it('updateTranscript 严格校验 recordId 与 doc 后透传', async () => {
+    const ipc = fakeIpc()
+    const library = {
+      updateTranscript: vi.fn(async (recordId: string, _doc: unknown) => ({ id: recordId }))
+    }
+    bindLibraryUpdate(ipc, library as unknown as LibraryService)
+    const doc = { version: 1, segments: [{ text: 'a', start: 0, end: 1, words: [] }] }
+
+    expect(await ipc.invoke(IPC.libraryUpdateTranscript, 'rec-1', doc)).toEqual({ id: 'rec-1' })
+    expect(library.updateTranscript).toHaveBeenCalledWith('rec-1', doc)
+
+    await expect(ipc.invoke(IPC.libraryUpdateTranscript, 1, doc)).rejects.toThrow('invalid record id')
+    await expect(
+      ipc.invoke(IPC.libraryUpdateTranscript, 'rec-1', { version: 2, segments: [] })
+    ).rejects.toThrow('invalid transcript json')
+    expect(library.updateTranscript).toHaveBeenCalledTimes(1)
   })
 })

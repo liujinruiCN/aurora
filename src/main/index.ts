@@ -9,13 +9,20 @@ import {
   bindDialog,
   bindDialogSave,
   bindFiles,
+  bindLibraryUpdate,
   bindMedia,
   bindPractice,
+  bindRecognition,
   bindSettings
 } from './ipc'
-import { resolveBinsDir } from './services/bins'
+import { resolveBinsDir, whisperBinPath } from './services/bins'
+import { createLibraryService } from './services/library'
 import { createMediaService } from './services/media'
 import { createPracticeService } from './services/practice'
+import { createOcrProvider } from './services/providers/ocr'
+import { createTextProvider } from './services/providers/text'
+import { createWhisperProvider } from './services/providers/whisper-cli'
+import { createRecognitionService } from './services/recognition'
 import { createSettingsService } from './services/settings'
 
 const MEDIA_SCHEME = 'aurora-media'
@@ -88,6 +95,35 @@ if (!app.requestSingleInstanceLock()) {
       dialog,
       writeText: (path, content) => writeFile(path, content, 'utf8')
     })
+
+    // 材料库/识别管线（单实例：索引缓存进程内共享，T6/T9 复用同一 library）
+    const cacheDir = join(app.getPath('userData'), 'cache')
+    const modelsDir = app.isPackaged
+      ? join(auroraDir, 'models')
+      : join(app.getAppPath(), 'resources', 'models')
+    const library = createLibraryService(join(auroraDir, 'library'))
+    bindLibraryUpdate(ipcMain, library)
+    const recognition = createRecognitionService({
+      providers: {
+        'whisper-base': createWhisperProvider({
+          binPath: whisperBinPath(binsDir),
+          modelPath: join(modelsDir, 'ggml-base.bin'),
+          tmpDir: join(cacheDir, 'whisper')
+        }),
+        text: createTextProvider(),
+        ocr: createOcrProvider({ tessdataDir: join(modelsDir, 'tessdata') })
+      },
+      library,
+      exportsDir: join(auroraDir, 'exports'),
+      tmpDir: join(cacheDir, 'recognition'),
+      ffmpegBin: join(binsDir, 'ffmpeg.exe'),
+      emit: (event) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          win.webContents.send(IPC.recognitionEvent, event)
+        }
+      }
+    })
+    bindRecognition(ipcMain, { service: recognition, dialog })
     // 自定义媒体协议：aurora-media://file/<encodeURIComponent(path)> → 本地文件。
     // 测试/热重启下可能已注册，守卫后静默跳过。
     try {

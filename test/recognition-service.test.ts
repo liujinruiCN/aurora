@@ -1,0 +1,803 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type {
+  EngineId,
+  JobEvent,
+  RecognitionOptions
+} from '../src/shared/recognition'
+import type {
+  ProviderInput,
+  ProviderRecognizeOptions,
+  RecognitionProvider,
+  RecognizeContext
+} from '../src/shared/providers'
+import type { TranscriptDoc } from '../src/shared/transcript'
+import { createLibraryService, type LibraryService } from '../src/main/services/library'
+import { createOcrProvider, missingOcrLanguages, type OcrPageLike } from '../src/main/services/providers/ocr'
+import { createTextProvider } from '../src/main/services/providers/text'
+import {
+  createRecognitionService,
+  resolveRecognitionBackend,
+  type RecognitionService,
+  type RecognitionServiceDeps
+} from '../src/main/services/recognition'
+
+const bins = join(process.cwd(), 'resources', 'bin')
+const ffmpegBin = join(bins, 'ffmpeg.exe')
+const hasFfmpeg = existsSync(ffmpegBin)
+const mediaTmp = join(process.cwd(), 'test', '.tmp-recognition')
+const sineWav = join(mediaTmp, 'sine.wav')
+
+beforeAll(() => {
+  if (!hasFfmpeg) return
+  mkdirSync(mediaTmp, { recursive: true })
+  execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', sineWav], {
+    stdio: 'ignore'
+  })
+})
+afterAll(() => rmSync(mediaTmp, { recursive: true, force: true }))
+
+// ---------------------------------------------------------------- helpers
+
+interface CallRecord {
+  input: ProviderInput
+  opts?: ProviderRecognizeOptions
+}
+
+interface FakeProvider extends RecognitionProvider {
+  calls: CallRecord[]
+}
+
+/** 假 provider：记录调用入参，识别行为由 handler 注入 */
+function fakeProvider(
+  id: EngineId,
+  label: string,
+  handler: (input: ProviderInput, ctx: RecognizeContext) => Promise<TranscriptDoc>
+): FakeProvider {
+  const calls: CallRecord[] = []
+  return {
+    id,
+    label,
+    calls,
+    supports(options: RecognitionOptions) {
+      return options.engine === id
+        ? { ok: true }
+        : { ok: false, reason: `fake provider cannot run engine '${options.engine}'` }
+    },
+    async recognize(input, ctx, opts) {
+      calls.push({ input, opts })
+      return handler(input, ctx)
+    }
+  }
+}
+
+function deferred<T = void>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: unknown) => void
+} {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 事件收集器：emit 注入 + until 谓词等待 */
+interface Collector {
+  events: JobEvent[]
+  emit: (event: JobEvent) => void
+  until(predicate: (event: JobEvent) => boolean, label: string): Promise<JobEvent>
+}
+
+function collector(): Collector {
+  const events: JobEvent[] = []
+  const waiters: Array<() => void> = []
+  function emit(event: JobEvent): void {
+    events.push(event)
+    for (const waiter of waiters.splice(0)) waiter()
+  }
+  function until(predicate: (event: JobEvent) => boolean, label: string): Promise<JobEvent> {
+    const existing = events.find(predicate)
+    if (existing) return Promise.resolve(existing)
+    return new Promise<JobEvent>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), 5000)
+      const check = (): void => {
+        const found = events.find(predicate)
+        if (found !== undefined) {
+          clearTimeout(timer)
+          resolve(found)
+        } else {
+          waiters.push(check)
+        }
+      }
+      waiters.push(check)
+    })
+  }
+  return { events, emit, until }
+}
+
+interface Harness {
+  base: string
+  exportsDir: string
+  tmpDir: string
+  library: LibraryService
+  collector: Collector
+  create(
+    providers: Partial<Record<EngineId, RecognitionProvider>>,
+    extra?: Partial<RecognitionServiceDeps>
+  ): RecognitionService
+}
+
+function harness(base: string): Harness {
+  const exportsDir = join(base, 'exports')
+  const tmpDir = join(base, 'cache', 'recognition')
+  const library = createLibraryService(join(base, 'library'))
+  const events = collector()
+  let jobSeq = 0
+  return {
+    base,
+    exportsDir,
+    tmpDir,
+    library,
+    collector: events,
+    create(providers, extra = {}) {
+      return createRecognitionService({
+        providers,
+        library,
+        exportsDir,
+        tmpDir,
+        ffmpegBin,
+        emit: events.emit,
+        jobIdGen: () => `job-${++jobSeq}`,
+        ...extra
+      })
+    }
+  }
+}
+
+/** 默认选项：关闭后处理开关，保持断言基线干净 */
+function recognitionOptions(overrides: Partial<RecognitionOptions> = {}): RecognitionOptions {
+  return {
+    engine: 'whisper-base',
+    language: 'en',
+    backend: 'auto',
+    diarize: false,
+    timestamps: true,
+    markUncertain: false,
+    punctuation: false,
+    normalizeText: false,
+    outputs: ['txt'],
+    ...overrides
+  }
+}
+
+function ctx(): RecognizeContext {
+  return { onProgress: () => undefined, signal: new AbortController().signal }
+}
+
+const sttDoc: TranscriptDoc = {
+  version: 1,
+  language: 'en',
+  segments: [
+    {
+      text: 'Sine wave.',
+      start: 0,
+      end: 2,
+      words: [
+        { text: 'Sine', start: 0, end: 1, conf: 0.9 },
+        { text: 'wave.', start: 1, end: 2, conf: 0.8 }
+      ]
+    }
+  ]
+}
+
+const textDoc: TranscriptDoc = {
+  version: 1,
+  segments: [{ text: 'Imported line', start: 0, end: 0, words: [] }]
+}
+
+const ocrDoc: TranscriptDoc = {
+  version: 1,
+  segments: [{ text: 'OCR line', start: 0, end: 0, words: [] }]
+}
+
+let base: string
+beforeEach(async () => {
+  base = await mkdtemp(join(tmpdir(), 'aurora-recognition-'))
+})
+afterEach(async () => {
+  await rm(base, { recursive: true, force: true })
+})
+
+// ---------------------------------------------------------------- stt pipeline
+
+describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () => {
+  it(
+    '预处理 16k wav → 识别 → 后处理 → 入库 → 写出 → done，临时 wav 清理',
+    async () => {
+      const h = harness(base)
+      const seenPaths: string[] = []
+      const existedDuringRecognize: boolean[] = []
+      const headers: string[] = []
+      const stt = fakeProvider('whisper-base', 'Fake Whisper', async (input, context) => {
+        seenPaths.push(input.path)
+        existedDuringRecognize.push(existsSync(input.path))
+        headers.push((await readFile(input.path)).subarray(0, 4).toString('latin1'))
+        context.onProgress(0.5)
+        return sttDoc
+      })
+      const svc = h.create({ 'whisper-base': stt })
+      const { jobId } = await svc.enqueue({
+        path: sineWav,
+        options: recognitionOptions({ outputs: ['txt', 'json'] })
+      })
+      const done = await h.collector.until(
+        (event) => event.jobId === jobId && event.phase === 'done',
+        'done'
+      )
+
+      const wavPath = join(h.tmpDir, `${jobId}.wav`)
+      expect(seenPaths).toEqual([wavPath])
+      expect(existedDuringRecognize).toEqual([true])
+      expect(headers).toEqual(['RIFF'])
+      // provider 收到 language/timestamps 选项
+      expect(stt.calls[0]!.opts).toEqual({ language: 'en', timestamps: true })
+
+      const phases = h.collector.events
+        .filter((event) => event.jobId === jobId)
+        .map((event) => event.phase)
+      expect(phases).toEqual([
+        'preprocess',
+        'preprocess',
+        'recognize',
+        'post',
+        'post',
+        'write',
+        'write',
+        'done'
+      ])
+      for (const event of h.collector.events) {
+        expect(event.progress).toBeGreaterThanOrEqual(0)
+        expect(event.progress).toBeLessThanOrEqual(1)
+      }
+
+      expect(done.record).toMatchObject({
+        sourcePath: sineWav,
+        sourceType: 'audio',
+        engine: 'whisper-base',
+        language: 'en',
+        durationMs: 2000,
+        status: 'ready',
+        title: 'sine'
+      })
+      expect(done.isNewMaterial).toBe(true)
+      expect(done.material?.id).toBe(done.record?.fingerprint)
+      expect(done.outputs).toEqual([
+        join(h.exportsDir, 'sine.txt'),
+        join(h.exportsDir, 'sine.json')
+      ])
+
+      expect(await h.library.listRecords()).toHaveLength(1)
+      expect(await h.library.getTranscript(done.record!.id)).toEqual(sttDoc)
+      expect(await readFile(join(h.exportsDir, 'sine.txt'), 'utf8')).toBe('Sine wave.\n')
+
+      // 临时 wav 在 finally 中清理
+      await expect(access(wavPath)).rejects.toThrow()
+    },
+    20000
+  )
+
+  it(
+    '取消当前任务：error(canceled)、临时 wav 清理、队列单并发继续',
+    async () => {
+      const h = harness(base)
+      const firstStarted = deferred<void>()
+      let active = 0
+      let maxActive = 0
+      const stt = fakeProvider('whisper-base', 'Fake Whisper', async (input, context) => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        try {
+          if (input.path.endsWith('job-1.wav')) {
+            firstStarted.resolve()
+            await new Promise<void>((_resolve, reject) => {
+              context.signal.addEventListener('abort', () => reject(new Error('canceled')), {
+                once: true
+              })
+            })
+          } else {
+            await sleep(10)
+          }
+          return sttDoc
+        } finally {
+          active -= 1
+        }
+      })
+      const svc = h.create({ 'whisper-base': stt })
+      const first = await svc.enqueue({ path: sineWav, options: recognitionOptions() })
+      await firstStarted.promise
+      const second = await svc.enqueue({ path: sineWav, options: recognitionOptions() })
+
+      svc.cancel(first.jobId)
+      const errorEvent = await h.collector.until(
+        (event) => event.jobId === first.jobId && event.phase === 'error',
+        'error'
+      )
+      expect(errorEvent.error).toBe('canceled')
+
+      const doneEvent = await h.collector.until(
+        (event) => event.jobId === second.jobId && event.phase === 'done',
+        'second done'
+      )
+      expect(doneEvent.record).toBeDefined()
+
+      // 单并发：同一时刻只有一个任务在跑；第一个取消后第二个照常完成
+      expect(maxActive).toBe(1)
+      expect(stt.calls).toHaveLength(2)
+      await expect(access(join(h.tmpDir, `${first.jobId}.wav`))).rejects.toThrow()
+      expect(await h.library.listRecords()).toHaveLength(1)
+    },
+    20000
+  )
+})
+
+// ---------------------------------------------------------------- queue semantics
+
+describe('RecognitionService queue', () => {
+  it('取消排队中的任务：立即 error(canceled)，不发车、不影响前序', async () => {
+    const h = harness(base)
+    const firstStarted = deferred<void>()
+    const gate = deferred<void>()
+    const text = fakeProvider('text', 'Fake Text', async () => {
+      firstStarted.resolve()
+      await gate.promise
+      return textDoc
+    })
+    const svc = h.create({ text })
+    const file = join(base, 'notes.txt')
+    await writeFile(file, 'hello\n', 'utf8')
+    const first = await svc.enqueue({ path: file, options: recognitionOptions({ engine: 'text' }) })
+    await firstStarted.promise
+    const second = await svc.enqueue({ path: file, options: recognitionOptions({ engine: 'text' }) })
+    svc.cancel(second.jobId)
+
+    const errorEvent = await h.collector.until(
+      (event) => event.jobId === second.jobId && event.phase === 'error',
+      'queued cancel'
+    )
+    expect(errorEvent.error).toBe('canceled')
+    expect(text.calls).toHaveLength(1)
+
+    gate.resolve()
+    await h.collector.until((event) => event.jobId === first.jobId && event.phase === 'done', 'first done')
+  })
+
+  it('subscribe 收到同一事件流，退订后不再接收', async () => {
+    const h = harness(base)
+    const text = fakeProvider('text', 'Fake Text', async () => textDoc)
+    const svc = h.create({ text })
+    const file = join(base, 'notes.txt')
+    await writeFile(file, 'hello\n', 'utf8')
+
+    const seen: JobEvent[] = []
+    const unsubscribe = svc.subscribe((event) => seen.push(event))
+    const first = await svc.enqueue({ path: file, options: recognitionOptions({ engine: 'text' }) })
+    await h.collector.until((event) => event.jobId === first.jobId && event.phase === 'done', 'done')
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.at(-1)!.phase).toBe('done')
+
+    unsubscribe()
+    const count = seen.length
+    const second = await svc.enqueue({ path: file, options: recognitionOptions({ engine: 'text' }) })
+    await h.collector.until((event) => event.jobId === second.jobId && event.phase === 'done', 'done2')
+    expect(seen).toHaveLength(count)
+  })
+})
+
+// ---------------------------------------------------------------- backend resolution
+
+describe('backend resolution', () => {
+  it('扩展名映射音频/视频→stt、图片→ocr、文本→text；显式覆盖优先', () => {
+    expect(resolveRecognitionBackend('a.mp3', 'auto')).toBe('stt')
+    expect(resolveRecognitionBackend('a.wav', 'auto')).toBe('stt')
+    expect(resolveRecognitionBackend('a.flac', 'auto')).toBe('stt')
+    expect(resolveRecognitionBackend('a.mp4', 'auto')).toBe('stt')
+    expect(resolveRecognitionBackend('a.webm', 'auto')).toBe('stt')
+    expect(resolveRecognitionBackend('a.png', 'auto')).toBe('ocr')
+    expect(resolveRecognitionBackend('a.JPG', 'auto')).toBe('ocr')
+    expect(resolveRecognitionBackend('a.jpeg', 'auto')).toBe('ocr')
+    expect(resolveRecognitionBackend('a.webp', 'auto')).toBe('ocr')
+    expect(resolveRecognitionBackend('a.bmp', 'auto')).toBe('ocr')
+    expect(resolveRecognitionBackend('a.tiff', 'auto')).toBe('ocr')
+    expect(resolveRecognitionBackend('a.txt', 'auto')).toBe('text')
+    expect(resolveRecognitionBackend('a.md', 'auto')).toBe('text')
+    expect(resolveRecognitionBackend('a.json', 'auto')).toBe('text')
+    expect(resolveRecognitionBackend('a.srt', 'auto')).toBe('text')
+    expect(resolveRecognitionBackend('a.vtt', 'auto')).toBe('text')
+    expect(resolveRecognitionBackend('a.docx', 'auto')).toBeNull()
+    // 显式 backend 覆盖扩展名
+    expect(resolveRecognitionBackend('a.txt', 'stt')).toBe('stt')
+    expect(resolveRecognitionBackend('a.wav', 'text')).toBe('text')
+    expect(resolveRecognitionBackend('a.wav', 'ocr')).toBe('ocr')
+  })
+
+  it('txt 走 text provider、png 走 ocr provider 并入库', async () => {
+    const h = harness(base)
+    const text = fakeProvider('text', 'Fake Text', async () => textDoc)
+    const ocr = fakeProvider('ocr', 'Fake OCR', async () => ocrDoc)
+    const stt = fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc)
+    const svc = h.create({ text, ocr, 'whisper-base': stt })
+
+    const txt = join(base, 'lesson.txt')
+    await writeFile(txt, 'ignored by fake\n', 'utf8')
+    const first = await svc.enqueue({
+      path: txt,
+      options: recognitionOptions({ engine: 'text', outputs: [] })
+    })
+    const firstDone = await h.collector.until(
+      (event) => event.jobId === first.jobId && event.phase === 'done',
+      'txt done'
+    )
+
+    const png = join(base, 'page.png')
+    await writeFile(png, 'fake png bytes', 'utf8')
+    const second = await svc.enqueue({
+      path: png,
+      options: recognitionOptions({ engine: 'ocr', outputs: [] })
+    })
+    const secondDone = await h.collector.until(
+      (event) => event.jobId === second.jobId && event.phase === 'done',
+      'png done'
+    )
+
+    expect(text.calls[0]!.input.kind).toBe('text')
+    expect(ocr.calls[0]!.input.kind).toBe('image')
+    expect(stt.calls).toHaveLength(0)
+    expect(firstDone.outputs).toEqual([])
+    expect(String(firstDone.record!.sourceType)).toBe('text')
+    expect(String(secondDone.record!.sourceType)).toBe('image')
+    expect(secondDone.record!.durationMs).toBe(0)
+    expect((await h.library.listRecords()).map((record) => record.sourceType)).toEqual([
+      'text',
+      'image'
+    ])
+  })
+
+  it('engine 不支持输入类型 → error engine cannot handle this input', async () => {
+    const h = harness(base)
+    const text = fakeProvider('text', 'Fake Text', async () => textDoc)
+    const stt = fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc)
+    const ocr = fakeProvider('ocr', 'Fake OCR', async () => ocrDoc)
+    const svc = h.create({ text, ocr, 'whisper-base': stt })
+
+    const txt = join(base, 'lesson.txt')
+    await writeFile(txt, 'hello\n', 'utf8')
+    const mismatch = await svc.enqueue({ path: txt, options: recognitionOptions() })
+    const errorEvent = await h.collector.until(
+      (event) => event.jobId === mismatch.jobId && event.phase === 'error',
+      'mismatch error'
+    )
+    expect(errorEvent.error).toBe('engine cannot handle this input')
+
+    const png = join(base, 'page.png')
+    await writeFile(png, 'png', 'utf8')
+    const mismatch2 = await svc.enqueue({
+      path: png,
+      options: recognitionOptions({ engine: 'text' })
+    })
+    const errorEvent2 = await h.collector.until(
+      (event) => event.jobId === mismatch2.jobId && event.phase === 'error',
+      'mismatch2 error'
+    )
+    expect(errorEvent2.error).toBe('engine cannot handle this input')
+
+    // provider 均未被调用，也未入库
+    expect(text.calls).toHaveLength(0)
+    expect(stt.calls).toHaveLength(0)
+    expect(ocr.calls).toHaveLength(0)
+    expect(await h.library.listRecords()).toEqual([])
+  })
+
+  it('未知扩展名（auto）→ error unsupported input type', async () => {
+    const h = harness(base)
+    const svc = h.create({})
+    const file = join(base, 'archive.zip')
+    await writeFile(file, 'zip', 'utf8')
+    const { jobId } = await svc.enqueue({ path: file, options: recognitionOptions() })
+    const errorEvent = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'error',
+      'unsupported'
+    )
+    expect(errorEvent.error).toBe('unsupported input type')
+  })
+
+  it('engine 未注册 → error engine not available', async () => {
+    const h = harness(base)
+    const svc = h.create({ 'whisper-base': fakeProvider('whisper-base', 'Fake', async () => sttDoc) })
+    const file = join(base, 'clip.wav')
+    await writeFile(file, 'not really wav', 'utf8')
+    const { jobId } = await svc.enqueue({
+      path: file,
+      options: recognitionOptions({ engine: 'whisper-small' })
+    })
+    const errorEvent = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'error',
+      'engine missing'
+    )
+    expect(errorEvent.error).toBe('engine not available: whisper-small')
+  })
+})
+
+// ---------------------------------------------------------------- post processing
+
+describe('post processing pipeline', () => {
+  it('punctuation → normalizeText → markUncertain：顺序正确且 uncertain 持久化', async () => {
+    const h = harness(base)
+    const doc: TranscriptDoc = {
+      version: 1,
+      segments: [
+        {
+          text: 'hｅｌｌｏ　ｗｏｒｌｄ',
+          start: 0,
+          end: 1,
+          words: [
+            { text: 'ｈｅｌｌｏ', start: 0, end: 0.4, conf: 0.3 },
+            { text: 'ｗｏｒｌｄ', start: 0.4, end: 1, conf: 0.9 }
+          ]
+        }
+      ]
+    }
+    const text = fakeProvider('text', 'Fake Text', async () => doc)
+    const svc = h.create({ text })
+    const file = join(base, 'normalize.txt')
+    await writeFile(file, 'body\n', 'utf8')
+    const { jobId } = await svc.enqueue({
+      path: file,
+      options: recognitionOptions({
+        engine: 'text',
+        punctuation: true,
+        normalizeText: true,
+        markUncertain: true,
+        outputs: ['json']
+      })
+    })
+    const done = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'done',
+      'done'
+    )
+    const stored = await h.library.getTranscript(done.record!.id)
+    const segment = stored!.segments[0]!
+    // 标点先于规范化：首字母（半角 h）先大写，全角字符随后折半
+    expect(segment.text).toBe('Hello world.')
+    // 词级不确定标记持久化（parseJson 保留 uncertain）
+    expect(segment.words[0]).toMatchObject({ text: 'ｈｅｌｌｏ', uncertain: true })
+    expect(segment.words[1]!.uncertain).toBeUndefined()
+    expect(segment.words[1]!.text).toBe('ｗｏｒｌｄ.')
+
+    const jsonFile = join(h.exportsDir, 'normalize.json')
+    const exported = JSON.parse(await readFile(jsonFile, 'utf8')) as TranscriptDoc
+    expect(exported.segments[0]!.text).toBe('Hello world.')
+    expect(exported.segments[0]!.words[0]!.uncertain).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------- engines
+
+describe('engines', () => {
+  it('汇总 provider 可用性：OCR 缺 traineddata 时带原因', () => {
+    const h = harness(base)
+    const svc = h.create({
+      'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc),
+      text: createTextProvider(),
+      ocr: createOcrProvider({ tessdataDir: join(base, 'tessdata-none') })
+    })
+    const engines = svc.engines()
+    expect(engines.map((engine) => engine.id)).toEqual(['whisper-base', 'text', 'ocr'])
+    expect(engines[0]).toEqual({ id: 'whisper-base', label: 'Fake Whisper', available: true })
+    expect(engines[1]).toEqual({ id: 'text', label: 'Text import', available: true })
+    expect(engines[2]!.available).toBe(false)
+    expect(engines[2]!.reason).toContain('eng.traineddata')
+  })
+})
+
+// ---------------------------------------------------------------- text provider
+
+describe('text provider', () => {
+  it('txt/md 按行成段（零时长、无词）；srt/vtt 解析并内插词；json 严格校验', async () => {
+    const provider = createTextProvider()
+    const txt = join(base, 'lesson.txt')
+    await writeFile(txt, '\n First line \n\n  Second line  \n', 'utf8')
+    const txtDocResult = await provider.recognize({ kind: 'text', path: txt }, ctx())
+    expect(txtDocResult.segments.map((segment) => segment.text)).toEqual([
+      'First line',
+      'Second line'
+    ])
+    expect(txtDocResult.segments[0]).toMatchObject({ start: 0, end: 0, words: [] })
+
+    const md = join(base, 'notes.md')
+    await writeFile(md, '# Title\nbody text\n', 'utf8')
+    const mdDoc = await provider.recognize({ kind: 'text', path: md }, ctx())
+    expect(mdDoc.segments.map((segment) => segment.text)).toEqual(['# Title', 'body text'])
+
+    const srt = join(base, 'subs.srt')
+    await writeFile(srt, '1\n00:00:01,000 --> 00:00:03,000\nHello world\n', 'utf8')
+    const srtDoc = await provider.recognize({ kind: 'text', path: srt }, ctx())
+    expect(srtDoc.segments[0]).toMatchObject({ text: 'Hello world', start: 1, end: 3 })
+    expect(srtDoc.segments[0]!.words.length).toBeGreaterThan(0)
+    expect(srtDoc.segments[0]!.words[0]!.start).toBe(1)
+
+    const vtt = join(base, 'subs.vtt')
+    await writeFile(vtt, 'WEBVTT\n\n00:01.000 --> 00:02.000\nHi there\n', 'utf8')
+    const vttDoc = await provider.recognize({ kind: 'text', path: vtt }, ctx())
+    expect(vttDoc.segments[0]!.words.length).toBeGreaterThan(0)
+
+    const json = join(base, 'doc.json')
+    await writeFile(
+      json,
+      JSON.stringify({ version: 1, segments: [{ text: 'a', start: 0, end: 1, words: [] }] }),
+      'utf8'
+    )
+    const jsonDoc = await provider.recognize({ kind: 'text', path: json }, ctx())
+    expect(jsonDoc.segments[0]!.text).toBe('a')
+  })
+
+  it('不支持的后缀与错误 JSON 抛错；supports 拒绝非 text 引擎', async () => {
+    const provider = createTextProvider()
+    const pdf = join(base, 'doc.pdf')
+    await writeFile(pdf, 'x', 'utf8')
+    await expect(provider.recognize({ kind: 'text', path: pdf }, ctx())).rejects.toThrow(
+      'unsupported text format'
+    )
+    const badJson = join(base, 'bad.json')
+    await writeFile(badJson, '{"version":2}', 'utf8')
+    await expect(provider.recognize({ kind: 'text', path: badJson }, ctx())).rejects.toThrow(
+      'invalid transcript json'
+    )
+    const check = provider.supports(recognitionOptions())
+    expect(check.ok).toBe(false)
+    expect(provider.supports(recognitionOptions({ engine: 'text' })).ok).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------- text end to end
+
+describe('text backend end to end', () => {
+  it('真实 text provider：行段落入库、零时长、txt/json 输出', async () => {
+    const h = harness(base)
+    const svc = h.create({ text: createTextProvider() })
+    const file = join(base, 'lesson.txt')
+    await writeFile(file, 'First line\n\nSecond line\n', 'utf8')
+    const { jobId } = await svc.enqueue({
+      path: file,
+      options: recognitionOptions({ engine: 'text', outputs: ['txt', 'json'] })
+    })
+    const done = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'done',
+      'done'
+    )
+    expect(done.record).toMatchObject({
+      sourcePath: file,
+      sourceType: 'text',
+      engine: 'text',
+      language: 'en',
+      durationMs: 0,
+      title: 'lesson'
+    })
+    expect(done.outputs).toEqual([
+      join(h.exportsDir, 'lesson.txt'),
+      join(h.exportsDir, 'lesson.json')
+    ])
+    expect(await readFile(join(h.exportsDir, 'lesson.txt'), 'utf8')).toBe(
+      'First line\n\nSecond line\n'
+    )
+    const stored = await h.library.getTranscript(done.record!.id)
+    expect(stored!.segments.map((segment) => segment.text)).toEqual(['First line', 'Second line'])
+    expect(stored!.segments[0]).toMatchObject({ start: 0, end: 0, words: [] })
+  })
+})
+
+// ---------------------------------------------------------------- ocr provider
+
+describe('ocr provider', () => {
+  it('traineddata 缺失 → supports 拒绝并说明原因', () => {
+    const tessdataDir = join(base, 'tessdata-empty')
+    const provider = createOcrProvider({ tessdataDir })
+    const check = provider.supports(recognitionOptions({ engine: 'ocr' }))
+    expect(check.ok).toBe(false)
+    if (!check.ok) expect(check.reason).toContain('eng.traineddata')
+    expect(missingOcrLanguages(tessdataDir)).toEqual(['eng.traineddata', 'chi_sim.traineddata'])
+    expect(provider.supports(recognitionOptions()).ok).toBe(false)
+  })
+
+  it('traineddata 齐备 → supports 通过（无需真实 worker）', async () => {
+    const tessdataDir = join(base, 'tessdata')
+    await mkdir(tessdataDir, { recursive: true })
+    await writeFile(join(tessdataDir, 'eng.traineddata'), 'x')
+    await writeFile(join(tessdataDir, 'chi_sim.traineddata'), 'x')
+    const provider = createOcrProvider({
+      tessdataDir,
+      createWorker: async () => ({ recognize: async () => ({ data: { text: '' } }) })
+    })
+    expect(provider.supports(recognitionOptions({ engine: 'ocr' }))).toEqual({ ok: true })
+    expect(missingOcrLanguages(tessdataDir)).toEqual([])
+  })
+
+  it('按段落行产出零时长段；blocks 缺失回退 text 行', async () => {
+    const tessdataDir = join(base, 'tessdata')
+    await mkdir(tessdataDir, { recursive: true })
+    await writeFile(join(tessdataDir, 'eng.traineddata'), 'x')
+    await writeFile(join(tessdataDir, 'chi_sim.traineddata'), 'x')
+
+    const pages: OcrPageLike[] = [
+      {
+        text: 'ignored when blocks exist',
+        blocks: [
+          {
+            paragraphs: [
+              { text: 'line one\nline two' },
+              { text: '  line three  ' },
+              { text: '   ' }
+            ]
+          }
+        ]
+      },
+      { text: 'fallback one\n\nfallback two\n', blocks: null }
+    ]
+    let call = 0
+    const provider = createOcrProvider({
+      tessdataDir,
+      createWorker: async () => ({
+        recognize: async () => ({ data: pages[call++] ?? { text: '' } })
+      })
+    })
+    const image = join(base, 'page.png')
+    await writeFile(image, 'png', 'utf8')
+
+    const first = await provider.recognize({ kind: 'image', path: image }, ctx())
+    expect(first.segments.map((segment) => segment.text)).toEqual([
+      'line one',
+      'line two',
+      'line three'
+    ])
+    expect(first.segments[0]).toMatchObject({ start: 0, end: 0, words: [] })
+
+    const second = await provider.recognize({ kind: 'image', path: image }, ctx())
+    expect(second.segments.map((segment) => segment.text)).toEqual([
+      'fallback one',
+      'fallback two'
+    ])
+  })
+
+  it('已中止的 signal 直接 canceled；非 image 输入抛错', async () => {
+    const tessdataDir = join(base, 'tessdata')
+    let created = 0
+    const provider = createOcrProvider({
+      tessdataDir,
+      createWorker: async () => {
+        created += 1
+        return { recognize: async () => ({ data: { text: 'x' } }) }
+      }
+    })
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      provider.recognize(
+        { kind: 'image', path: 'x.png' },
+        { onProgress: () => undefined, signal: controller.signal }
+      )
+    ).rejects.toThrow('canceled')
+    expect(created).toBe(0)
+    await expect(
+      provider.recognize({ kind: 'text', path: 'x.txt' }, ctx())
+    ).rejects.toThrow('only supports image input')
+  })
+})

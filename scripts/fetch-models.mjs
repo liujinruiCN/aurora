@@ -15,8 +15,10 @@ import { fileURLToPath } from 'node:url'
 
 // dev 模型下载器：落 resources/models/（gitignore，用户数据目录是生产路径，不在此范围）
 //
-// 注意：以下目录与 src/main/services/models.ts 的 MODEL_CATALOG 保持一致（有意的小重复；
+// 注意：whisper/TTS 条目与 src/main/services/models.ts 的 MODEL_CATALOG 保持一致（有意的小重复；
 // 脚本是纯 node 独立运行，不 import TS）。修改时请同步两处。
+// OCR 语言包（ocr-lang-*）**仅**由本脚本管理：T5 OCR provider 直接读 <modelsDir>/tessdata，
+// 不经过 ModelManager（其 ModelId/ModelKind 未包含 tessdata 语言包）。
 // sha256 统一用 'bootstrap' 哨兵：首次成功下载/导入后学习实际 hash 并写入 .hashes.json，
 // 运行侧 createModelManager 以该学习值为后续校验依据。
 
@@ -56,6 +58,31 @@ const CATALOG = {
     ],
     sha256: BOOTSTRAP_SHA256,
     bytes: 63201425
+  },
+  // tessdata_fast（LSTM，体积小、精度略低于 best）→ resources/models/tessdata/
+  'ocr-lang-eng': {
+    id: 'ocr-lang-eng',
+    kind: 'ocr',
+    subdir: 'tessdata',
+    fileName: 'eng.traineddata',
+    urls: [
+      'https://ghproxy.net/https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata',
+      'https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata'
+    ],
+    sha256: BOOTSTRAP_SHA256,
+    bytes: 4113088
+  },
+  'ocr-lang-chi_sim': {
+    id: 'ocr-lang-chi_sim',
+    kind: 'ocr',
+    subdir: 'tessdata',
+    fileName: 'chi_sim.traineddata',
+    urls: [
+      'https://ghproxy.net/https://github.com/tesseract-ocr/tessdata_fast/raw/main/chi_sim.traineddata',
+      'https://github.com/tesseract-ocr/tessdata_fast/raw/main/chi_sim.traineddata'
+    ],
+    sha256: BOOTSTRAP_SHA256,
+    bytes: 2469156
   }
 }
 
@@ -95,7 +122,10 @@ if (!entry) {
 }
 
 mkdirSync(modelsDir, { recursive: true })
-const finalPath = join(modelsDir, entry.fileName)
+// OCR 语言包落在 <modelsDir>/tessdata/，其余模型平铺在 modelsDir
+const targetDir = entry.subdir ? join(modelsDir, entry.subdir) : modelsDir
+mkdirSync(targetDir, { recursive: true })
+const finalPath = join(targetDir, entry.fileName)
 const partPath = `${finalPath}.part`
 const cache = loadCache()
 

@@ -36,6 +36,38 @@ describe('parseJson', () => {
     expect(ok.version).toBe(1)
     expect(() => parseJson('{"version":2,"segments":[]}')).toThrow('invalid transcript json')
   })
+
+  it('保留词级 uncertain 标记（markUncertain 落盘后回读）', () => {
+    const ok = parseJson(
+      JSON.stringify({
+        version: 1,
+        segments: [
+          {
+            text: 'a',
+            start: 0,
+            end: 1,
+            words: [
+              { text: 'a', start: 0, end: 0.5, conf: 0.3, uncertain: true },
+              { text: 'b', start: 0.5, end: 1, conf: 0.9 }
+            ]
+          }
+        ]
+      })
+    )
+    const words = ok.segments[0]!.words
+    expect(words[0]).toMatchObject({ text: 'a', conf: 0.3, uncertain: true })
+    expect(words[1]!.uncertain).toBeUndefined()
+    expect(() =>
+      parseJson(
+        JSON.stringify({
+          version: 1,
+          segments: [
+            { text: 'a', start: 0, end: 1, words: [{ text: 'a', start: 0, end: 1, uncertain: 'yes' }] }
+          ]
+        })
+      )
+    ).toThrow('invalid transcript json')
+  })
 })
 
 describe('interpolateWords', () => {

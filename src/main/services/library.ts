@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
+import type {
+  MaterialCategory,
+  MaterialEntry,
+  RecordEntry,
+  RegisterResultInput,
+  RegisterResult,
+  SourceType
+} from '@shared/library'
 import { textFingerprint } from '@shared/normalize'
 import type { TranscriptDoc } from '@shared/transcript'
 import { toJson } from '@shared/transcript/writer'
@@ -13,60 +21,20 @@ import { parseJson } from '@shared/transcript/parse-json'
  * 去重语义：材料以文本指纹（`textFingerprint(段落文本拼接, sha256)`）为 id；
  * 同指纹再次注册沿用材料并更新 activeRecordId（isNewMaterial=false），记录每次新增。
  * mediaHash 由调用方（RecognitionService）计算后传入，本服务不读取媒体文件。
+ *
+ * 数据结构（RecordEntry / MaterialEntry / RegisterResult 等）定义在 `@shared/library`，
+ * 供 IPC 事件与渲染进程复用；此处重导出保持既有导入路径稳定。
  */
 
-/** 材料分类（记录页手动标注） */
-export type MaterialCategory = 'lesson' | 'pre' | 'other'
-
-/** 识别来源类型；Plan 4 可扩展（如 pdf） */
-export type SourceType = 'audio' | 'video' | 'image' | 'text' | 'tts'
-
-/** 记录状态；当前仅 ready，Plan 4 清理策略可能扩展 */
-export type RecordStatus = 'ready'
-
-export interface RecordEntry {
-  id: string
-  materialId: string
-  createdAt: string
-  sourcePath: string
-  sourceType: SourceType
-  mediaHash: string
-  fingerprint: string
-  engine: string
-  language: string
-  durationMs: number
-  wordCount: number
-  transcriptId: string
-  status: RecordStatus
-  title: string
-}
-
-export interface MaterialEntry {
-  /** 材料 id = 文本指纹 */
-  id: string
-  category: MaterialCategory
-  title: string
-  activeRecordId: string
-}
-
-export interface RegisterResultInput {
-  sourcePath: string
-  sourceType: SourceType
-  /** 媒体文件哈希（由调用方计算；纯文本/TTS 可为空串） */
-  mediaHash: string
-  doc: TranscriptDoc
-  engine: string
-  language: string
-  durationMs: number
-  /** 标题提示；缺省回退源文件名（去扩展名） */
-  titleHint?: string
-}
-
-export interface RegisterResult {
-  record: RecordEntry
-  material: MaterialEntry
-  isNewMaterial: boolean
-}
+export type {
+  MaterialCategory,
+  SourceType,
+  RecordStatus,
+  RecordEntry,
+  MaterialEntry,
+  RegisterResultInput,
+  RegisterResult
+} from '@shared/library'
 
 export interface LibraryDeps {
   /** 指纹摘要函数，接收已归一化文本；默认 node:crypto sha256 十六进制 */

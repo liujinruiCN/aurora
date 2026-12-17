@@ -12,12 +12,16 @@ function isFiniteNumber(value: unknown): value is number {
 
 function validateWord(raw: unknown): TranscriptWord {
   if (!isRecord(raw)) throw new Error(INVALID_MESSAGE)
-  const { text, start, end, conf } = raw
+  const { text, start, end, conf, uncertain } = raw
   if (typeof text !== 'string' || !isFiniteNumber(start) || !isFiniteNumber(end)) {
     throw new Error(INVALID_MESSAGE)
   }
   if (conf !== undefined && !isFiniteNumber(conf)) throw new Error(INVALID_MESSAGE)
-  return conf === undefined ? { text, start, end } : { text, start, end, conf }
+  if (uncertain !== undefined && typeof uncertain !== 'boolean') throw new Error(INVALID_MESSAGE)
+  const word: TranscriptWord = { text, start, end }
+  if (conf !== undefined) word.conf = conf
+  if (uncertain !== undefined) word.uncertain = uncertain
+  return word
 }
 
 function validateSegment(raw: unknown): TranscriptSegment {

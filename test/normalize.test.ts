@@ -3,6 +3,7 @@ import type { TranscriptDoc, TranscriptSegment, TranscriptWord } from '../src/sh
 import {
   applyBasicPunctuation,
   markUncertain,
+  normalizeDisplayText,
   normalizeForFingerprint,
   textFingerprint
 } from '../src/shared/normalize'
@@ -119,6 +120,23 @@ describe('markUncertain', () => {
     const input = makeDoc()
     const snapshot = structuredClone(input)
     expect(markUncertain(input).segments[0]!.words[0]!.uncertain).toBe(true)
+    expect(input).toEqual(snapshot)
+  })
+})
+
+describe('normalizeDisplayText', () => {
+  it('全角 ASCII 折半、NBSP/表意空格归一、连续空格折叠，保留换行', () => {
+    const result = normalizeDisplayText(
+      doc(segment('Ｈｅｌｌｏ，　Ｗｏｒｌｄ！'), segment('a\u00a0\u00a0b   c\nnext  line'))
+    )
+    expect(result.segments.map((s) => s.text)).toEqual([
+      'Hello, World!',
+      'a b c\nnext line'
+    ])
+    // 原文档不被修改
+    const input = doc(segment('ｘ'))
+    const snapshot = structuredClone(input)
+    normalizeDisplayText(input)
     expect(input).toEqual(snapshot)
   })
 })

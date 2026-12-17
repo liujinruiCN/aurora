@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AuroraApi } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
+import type { JobEvent } from '@shared/recognition'
 
 // P11：app:openFile 是一次性广播，可能在页面订阅前到达（preload 先于 React 挂载，
 // 路由又是 lazy 加载）。无订阅者时先暂存，首个订阅者在注册后立即收到并清空。
@@ -49,6 +50,24 @@ const api: AuroraApi = {
   },
   practice: {
     report: (input) => ipcRenderer.invoke(IPC.practiceReport, input)
+  },
+  recognition: {
+    start: (input) => ipcRenderer.invoke(IPC.recognitionStart, input),
+    cancel: (jobId) => ipcRenderer.invoke(IPC.recognitionCancel, jobId),
+    engines: () => ipcRenderer.invoke(IPC.recognitionEngines),
+    pickOutputDir: () => ipcRenderer.invoke(IPC.recognitionPickOutputDir),
+    onEvent: (cb) => {
+      // 事件为广播（非一次性），退订时须移除同一 listener 引用
+      const listener = (_event: unknown, event: JobEvent): void => cb(event)
+      ipcRenderer.on(IPC.recognitionEvent, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.recognitionEvent, listener)
+      }
+    }
+  },
+  library: {
+    updateTranscript: (recordId, doc) =>
+      ipcRenderer.invoke(IPC.libraryUpdateTranscript, recordId, doc)
   },
   file: {
     // F1：Electron 32 起 File.path 被移除，改用 webUtils.getPathForFile（官方拖放模式）。

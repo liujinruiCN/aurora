@@ -114,3 +114,36 @@ export function applyBasicPunctuation(doc: TranscriptDoc): TranscriptDoc {
     })
   }
 }
+
+/** 全角 ASCII（U+FF01–U+FF5E）→ 半角；表意空格 U+3000 与 NBSP 归一为普通空格 */
+function toHalfWidthSpaces(text: string): string {
+  let out = ''
+  for (const char of text) {
+    const cp = char.codePointAt(0) ?? 0
+    if (cp === 0x3000 || cp === 0x00a0) {
+      out += ' '
+    } else if (cp >= 0xff01 && cp <= 0xff5e) {
+      out += String.fromCodePoint(cp - 0xfee0)
+    } else {
+      out += char
+    }
+  }
+  return out
+}
+
+/**
+ * 文本规范化（RecognitionOptions.normalizeText，Ruling Q16）：
+ * 段落文本 → 全角 ASCII 折半、NBSP/表意空格转普通空格、连续空格折叠为单个、去首尾空白；
+ * 换行保留（SRT 多行段不并为一行）。**仅处理段文本**，不做指纹式去标点小写；
+ * words 保持原样（词级显示由提词器自行处理）。
+ * 返回新文档，原文档不被修改。
+ */
+export function normalizeDisplayText(doc: TranscriptDoc): TranscriptDoc {
+  return {
+    ...doc,
+    segments: doc.segments.map((segment) => ({
+      ...segment,
+      text: toHalfWidthSpaces(segment.text).replace(/[ \t]+/g, ' ').trim()
+    }))
+  }
+}

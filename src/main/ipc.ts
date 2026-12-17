@@ -8,8 +8,14 @@ import type {
 import type { AppInfo } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
 import type { PracticeReportInput } from '@shared/practice'
+import type { OutputFormat, RecognitionOptions } from '@shared/recognition'
+import { OUTPUT_FORMATS } from '@shared/recognition'
+import type { TranscriptDoc } from '@shared/transcript'
+import { parseJson } from '@shared/transcript/parse-json'
+import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
 import type { PracticeService } from './services/practice'
+import type { RecognitionService } from './services/recognition'
 import type { SettingsService } from './services/settings'
 
 export type IpcHandleLike = {
@@ -155,5 +161,81 @@ export function bindPractice(ipc: IpcHandleLike, svc: PracticeService): void {
       throw new Error('invalid practice payload')
     }
     return svc.report({ mediaPath, listenedMs, durationMs })
+  })
+}
+
+const RECOGNITION_BACKENDS = new Set(['auto', 'text', 'stt', 'ocr'])
+
+function isOutputFormat(value: unknown): value is OutputFormat {
+  return typeof value === 'string' && (OUTPUT_FORMATS as readonly string[]).includes(value)
+}
+
+/**
+ * recognition:start 的运行时校验：IPC 边界可能收到类型系统之外的任意值。
+ * 布尔开关与输出格式严格校验（不静默补默认值，避免 UI 与后端选项口径漂移）。
+ */
+function assertRecognitionOptions(value: unknown): asserts value is RecognitionOptions {
+  const fail = (): never => {
+    throw new Error('invalid recognition options')
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail()
+  const raw = value as Record<string, unknown>
+  if (typeof raw['engine'] !== 'string' || raw['engine'].length === 0) fail()
+  if (typeof raw['language'] !== 'string') fail()
+  if (typeof raw['backend'] !== 'string' || !RECOGNITION_BACKENDS.has(raw['backend'])) fail()
+  for (const flag of ['diarize', 'timestamps', 'markUncertain', 'punctuation', 'normalizeText']) {
+    if (typeof raw[flag] !== 'boolean') fail()
+  }
+  const outputs = raw['outputs']
+  if (!Array.isArray(outputs) || !outputs.every(isOutputFormat)) fail()
+}
+
+/** 目录选择对话框的最小结构（便于注入桩） */
+export interface DirectoryDialogLike {
+  showOpenDialog(options: OpenDialogOptions): Promise<OpenDialogReturnValue>
+}
+
+export interface RecognitionIpcDeps {
+  service: RecognitionService
+  dialog: DirectoryDialogLike
+}
+
+/**
+ * 识别 IPC（Plan 3 T5）：start/cancel/engines/pickOutputDir。
+ * 事件不走 invoke，而由主进程在识别服务 emit 中广播 `recognition:event`。
+ */
+export function bindRecognition(ipc: IpcHandleLike, deps: RecognitionIpcDeps): void {
+  ipc.handle(IPC.recognitionStart, (_event, payload) => {
+    const raw = (payload ?? {}) as Partial<Record<'path' | 'options', unknown>>
+    assertPath(raw.path)
+    assertRecognitionOptions(raw.options)
+    return deps.service.enqueue({ path: raw.path, options: raw.options })
+  })
+  ipc.handle(IPC.recognitionCancel, (_event, jobId) => {
+    if (typeof jobId !== 'string' || jobId.length === 0) throw new Error('invalid job id')
+    deps.service.cancel(jobId)
+  })
+  ipc.handle(IPC.recognitionEngines, () => deps.service.engines())
+  ipc.handle(IPC.recognitionPickOutputDir, async () => {
+    const result = await deps.dialog.showOpenDialog({
+      properties: ['openDirectory', 'createDirectory']
+    })
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+  })
+}
+
+/**
+ * library:updateTranscript（Plan 3 T8 消费，本任务先注册）：
+ * doc 经 shared parseJson 严格校验（含词级 uncertain 保留）后覆盖写。
+ */
+export function bindLibraryUpdate(ipc: IpcHandleLike, library: LibraryService): void {
+  ipc.handle(IPC.libraryUpdateTranscript, (_event, recordId, doc) => {
+    if (typeof recordId !== 'string' || recordId.length === 0) {
+      throw new Error('invalid record id')
+    }
+    const text = JSON.stringify(doc)
+    if (typeof text !== 'string') throw new Error('invalid transcript json')
+    const parsed: TranscriptDoc = parseJson(text)
+    return library.updateTranscript(recordId, parsed)
   })
 }
