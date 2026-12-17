@@ -10,7 +10,10 @@
     "test": "vitest run",
     "test:whisper": "node scripts/run-whisper-it.mjs",
     "test:e2e": "npm run build && playwright test",
-    "gen:module": "node scripts/gen-module.mjs"
+    "gen:module": "node scripts/gen-module.mjs",
+    "dist": "npm run build && electron-builder --win nsis",
+    "dist:dir": "npm run build && electron-builder --dir",
+    "verify:package": "node scripts/verify-package.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
@@ -24,6 +27,7 @@
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "jsdom": "^31.3.0",
     "tailwindcss": "^4.3.5",

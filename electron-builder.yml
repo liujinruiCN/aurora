@@ -1,0 +1,57 @@
+# Aurora 打包配置（Plan 5 T6）：electron-builder NSIS x64。
+#
+# 分发内容：
+# - out/**（electron-vite 构建产物：主进程/preload/渲染进程 + 原样 emit 的 sherpa worker 三件套）
+# - package.json + 生产依赖 node_modules（electron-builder 默认策略：devDependencies 永不拷贝，
+#   dependencies 生产树自动包含——tesseract.js 与 sherpa-onnx-node/-win-x64 由此进入包内）
+# - extraResources：resources/bin → resources/bin（ffmpeg/ffprobe/whisper-cli）、
+#   resources/models → resources/models-seed（仅 ggml-base.bin + tessdata/**：装完即离线可用
+#   的 whisper + OCR 最小集；sensevoice / tts-zh 大件走模型管理器下载；.hashes.json 是安装侧
+#   学习态缓存（seeder 明确排除），不随包）
+# - asarUnpack：原生 .node/.dll（sherpa-onnx-node / sherpa-onnx-win-x64）、tesseract worker
+#   脚本与 WASM（整包解包 + 运行时 workerPath 指向 app.asar.unpacked）、sherpa worker 三件套
+#   （T5 carry-forward：worker 线程从 asar 解包路径读取；wav16.mjs 为 worker 相对 import）。
+appId: dev.aurora.app
+productName: Aurora
+
+directories:
+  output: release
+
+# 直接用 npm 安装的 Electron 发行目录（node_modules/electron/dist），不重复从 GitHub
+# 下载 electron zip：版本与 dev/e2e 完全一致，且离线/受限网络下可构建。
+electronDist: node_modules/electron/dist
+
+files:
+  - out/**
+  - package.json
+  # 不写 !node_modules/**：生产依赖（tesseract.js、sherpa-onnx-node/win-x64 等）必须入包，
+  # electron-builder 默认只拷贝 dependencies 生产树，devDependencies 永不进入产物。
+
+asarUnpack:
+  - node_modules/sherpa-onnx-node/**
+  - node_modules/sherpa-onnx-win-x64/**
+  - node_modules/tesseract.js/**
+  - node_modules/tesseract.js-core/**
+  - out/main/tts-sherpa-worker.mjs
+  - out/main/sherpa-asr-worker.mjs
+  - out/main/wav16.mjs
+
+extraResources:
+  - from: resources/bin
+    to: bin
+  - from: resources/models
+    to: models-seed
+    filter:
+      - ggml-base.bin
+      - tessdata/**
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # 无 build/icon.ico：使用 Electron 默认图标（README 打包章节已注记）
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

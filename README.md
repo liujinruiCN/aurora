@@ -14,6 +14,9 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 | `npm test` | 单元与组件测试（vitest；whisper 真实 IT 默认 skip） |
 | `npm run test:whisper` | whisper-cli 真实集成测试（需已获取 whisper 二进制与模型；缺失时用例内部跳过） |
 | `npm run test:e2e` | `build` + Playwright 端到端（smoke / teleprompter / recognize / activity 四个 spec；需 `resources/bin` 已有 ffmpeg/ffprobe） |
+| `npm run dist:dir` | `build` + electron-builder 解包产物 → `release/win-unpacked/`（快速环，不出安装包） |
+| `npm run dist` | `build` + electron-builder NSIS x64 安装包 → `release/` |
+| `npm run verify:package` | 打包态验收（静态部件检查 + 启动 CDP 探针 + 真实 OCR 冒烟） |
 
 ## 资产脚本
 
@@ -27,6 +30,22 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
   - `sensevoice` — SenseVoice 多语言（zh/en/ja/ko/yue）质量 ASR，归档约 1GB，解包到 `sensevoice/`（需 `*.onnx` + `tokens.txt` 才算激活）。
   - `paraformer-zh` — 可选（归档约 950MB），默认不下载，需要时显式指定。
 - sha256 首次下载成功后学习并写入 `resources/models/.hashes.json`，后续下载按该值校验；OCR 语言包只由脚本管理，不出现在设置页模型列表。
+
+## 打包（Windows x64）
+
+`npm run dist` 先用 electron-vite 构建，再由 electron-builder 产出 NSIS 安装包（appId `dev.aurora.app`，`oneClick=false` + 可选安装目录）：
+
+- 产物：安装包与解包目录都在 `release/`（`release/win-unpacked/` 为可运行目录，安装包为 `release/Aurora Setup 0.1.0.exe`）；均已 gitignore，不进仓库。
+- 快速环：`npm run dist:dir` 只产出 `release/win-unpacked/`，适合迭代验收（不出安装包）。
+- 打包态验收：`npm run verify:package`（`scripts/verify-package.mjs`）——
+  - 静态检查 `win-unpacked`：`resources/bin`（ffmpeg/ffprobe/whisper-cli）、`resources/models-seed`（ggml-base.bin + tessdata 两语）、asarUnpack 的 sherpa worker 三件套与 sherpa-onnx 原生 `.node`/dll、tesseract.js/tesseract.js-core（worker + WASM），以及 app.asar 内的生产依赖；
+  - 启动探针：`Aurora.exe --remote-debugging-port=9333` → HTTP `/json` 取 CDP，断言页面标题、`window.aurora`、仪表盘标题、`app.paths()`（**打包态忽略 `AURORA_USER_DATA` 测试钩子**），并用包内 ffmpeg 造图跑一次真实 OCR（tesseract worker 打包态实测）；30s 超时，结束 taskkill 整棵进程树；
+  - 探针以真实 `%APPDATA%/aurora` 跑一次（打包态不允许重定向 userData），首次触发播种并写入一条 OCR 记录，脚本不清理用户库；无桌面/沙箱无法启动时按 BLOCKED 报出静态结果（`--no-probe` 仅做静态检查）。
+- 系统要求：Windows 10 1803+ x64（模型管理器解包 `.tar.bz2` 依赖系统 `tar`，Win10 1803 起内置 bsdtar）。
+- 网络受限时构建：Electron 本体直接取 `node_modules/electron/dist`（`electronDist`，不重新下载）；winCodeSign/NSIS 资源可设 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` 走镜像。
+- 随包资产与首次启动：`resources/bin` 全部随包；`resources/models` 只播 **ggml-base.bin + tessdata/** 最小集到 `resources/models-seed`（`.hashes.json` 与 sensevoice/tts-zh 大件不随包）。首次启动主进程 copy-if-missing 播种到 `%APPDATA%/aurora/aurora/models`（不覆盖已有文件；`.seeded-v1` marker 后不再重播，尊重用户删除）→ 装完即离线可用 whisper 与 OCR；SenseVoice / MeloTTS 语音包 / paraformer 由「设置 → 模型管理」下载。
+- 卸载（NSIS）**不清** `%APPDATA%/aurora` 用户数据（材料库/练习记录/设置/已下载模型）；彻底重置需手动删除该目录。
+- 未提供 `build/icon.ico`：安装包与窗口使用 Electron 默认图标；产物未签名（本地分发用）。
 
 ## 目录约定
 
