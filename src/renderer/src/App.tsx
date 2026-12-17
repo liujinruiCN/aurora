@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AppRouter } from './app/router'
+import { AppToast } from './components/app-toast'
 import { useAppStore } from './state/app'
 
 export function App(): React.JSX.Element {
@@ -21,6 +22,7 @@ export function App(): React.JSX.Element {
     <>
       <div className="aurora-backdrop" aria-hidden />
       <AppRouter />
+      <AppToast />
     </>
   )
 }

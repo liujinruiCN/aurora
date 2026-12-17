@@ -5,13 +5,18 @@ import { join } from 'node:path'
 import type { TtsProvider } from '@shared/providers'
 import type { TranscriptDoc, TranscriptSegment, TranscriptWord } from '@shared/transcript'
 import { distributeWordTimings, splitTtsSegments, ttsUnitCount } from '@shared/tts'
-import { findSherpaModelDir } from './providers/tts-sherpa'
+import { findSherpaModelDir, SHERPA_WORKER_FAILED } from './providers/tts-sherpa'
 
 /**
- * TTS 合成服务（Plan 3 T6）：文本 → wav + 词级时间轴（提词器可直接复用）。
+ * TTS 合成服务（Plan 3 T6 + Plan 4 T6）：
+ * 文本 → wav + 词级时间轴（提词器可直接复用）。
  *
  * Provider 选择（Ruling Q17）：sherpa 优先（运行时判定 `<modelsDir>/tts-zh|tts-sherpa`
  * 内 onnx + tokens.txt 是否就绪）→ SAPI 保底 → 都不可用抛 `tts unavailable`。
+ *
+ * Worker 降级（Ruling R5）：sherpa provider 抛含 `sherpa-worker-failed` 的错误时，
+ * 对**本次请求**降级 SAPI 并在返回值上带 `degraded: 'sapi'`（IPC 透传给 UI 提示）；
+ * 其余错误照常抛出。
  *
  * 词时间轴规则（Ruling Q5）：`distributeWordTimings` 按字符占比切分；本服务负责
  * 段落级切分（一行一段，超长行按句末标点切）与段间时长按字符占比分摊，
@@ -19,7 +24,8 @@ import { findSherpaModelDir } from './providers/tts-sherpa'
  *
  * wav 产物：`<tmpDir>/<sha256(provider|language|text)>.wav`（main 接线时 tmpDir 为
  * userData/cache/tts，即 brief 约定的 cache/tts/<hash>.wav）；同一文本重复合成命中
- * 同一路径，记录可长期引用。
+ * 同一路径，记录可长期引用。hash 含**实际** provider id：降级到 SAPI 的产物
+ * 落在 sapi 命名空间，不会与 sherpa 产物混淆。
  */
 
 export interface TtsServiceDeps {
@@ -39,6 +45,8 @@ export interface TtsSynthesis {
   wavPath: string
   durationMs: number
   doc: TranscriptDoc
+  /** 本次请求 sherpa worker 失败后降级 SAPI 的标记（Ruling R5） */
+  degraded?: 'sapi'
 }
 
 export interface TtsService {
@@ -107,21 +115,45 @@ export function createTtsService(deps: TtsServiceDeps): TtsService {
     throw new Error('tts unavailable')
   }
 
+  /** 用指定 provider 合成一次：wav 缓存名含 provider id（降级产物落 sapi 命名空间） */
+  async function synthesizeWith(
+    provider: TtsProvider,
+    text: string,
+    language: string
+  ): Promise<TtsSynthesis> {
+    const hash = createHash('sha256')
+      .update(`${provider.id}\n${language}\n${text}`, 'utf8')
+      .digest('hex')
+    const wavPath = join(deps.tmpDir, `${hash}.wav`)
+    const result = await provider.synthesize(text, { language, wavPath })
+    const durationMs =
+      Number.isFinite(result.durationMs) && result.durationMs > 0
+        ? Math.round(result.durationMs)
+        : 0
+    return { wavPath: result.wavPath, durationMs, doc: buildTtsDoc(text, durationMs, language) }
+  }
+
   async function synthesize(text: string, opts: { language: string }): Promise<TtsSynthesis> {
     const trimmed = text.trim()
     if (trimmed.length === 0) throw new Error('empty text')
     const provider = pickProvider(opts.language)
     await mkdir(deps.tmpDir, { recursive: true })
-    const hash = createHash('sha256')
-      .update(`${provider.id}\n${opts.language}\n${trimmed}`, 'utf8')
-      .digest('hex')
-    const wavPath = join(deps.tmpDir, `${hash}.wav`)
-    const result = await provider.synthesize(trimmed, { language: opts.language, wavPath })
-    const durationMs =
-      Number.isFinite(result.durationMs) && result.durationMs > 0
-        ? Math.round(result.durationMs)
-        : 0
-    return { wavPath: result.wavPath, durationMs, doc: buildTtsDoc(trimmed, durationMs, opts.language) }
+    try {
+      return await synthesizeWith(provider, trimmed, opts.language)
+    } catch (err) {
+      // Ruling R5：sherpa worker 失败 → 本次请求降级 SAPI（带 degraded 标记）；
+      // 其余错误（含无 SAPI 可退）原样抛出。
+      const message = err instanceof Error ? err.message : String(err)
+      if (
+        provider.id === 'sherpa' &&
+        deps.sapi !== undefined &&
+        message.includes(SHERPA_WORKER_FAILED)
+      ) {
+        const fallback = await synthesizeWith(deps.sapi, trimmed, opts.language)
+        return { ...fallback, degraded: 'sapi' }
+      }
+      throw err
+    }
   }
 
   return { pickProvider, synthesize }

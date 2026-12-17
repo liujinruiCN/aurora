@@ -10,6 +10,8 @@ import {
   useRecognizeStore
 } from '../src/renderer/src/state/recognize'
 import { usePlayerStore } from '../src/renderer/src/state/player'
+import { useToastStore } from '../src/renderer/src/state/toast'
+import { AppToast } from '../src/renderer/src/components/app-toast'
 import { ResultPanel } from '../src/renderer/src/modules/recognize/components/result-panel'
 import RecognizePage from '../src/renderer/src/modules/recognize/page'
 
@@ -83,6 +85,36 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 const material = { id: 'mat-1', category: 'other' as const, title: 'sine', activeRecordId: 'rec-1' }
 
+/** TTS 合成桩返回值（degraded 用例以它为基础覆盖字段） */
+function makeTtsResult() {
+  return {
+    record: {
+      ...record,
+      id: 'rec-tts',
+      sourcePath: 'D:/cache/tts/out.wav',
+      sourceType: 'tts' as const,
+      transcriptId: 't-tts'
+    },
+    material,
+    isNewMaterial: true,
+    outputWavPath: 'D:/cache/tts/out.wav',
+    doc: {
+      version: 1 as const,
+      segments: [
+        {
+          text: 'line one',
+          start: 0,
+          end: 1,
+          words: [
+            { text: 'line', start: 0, end: 0.5 },
+            { text: 'one', start: 0.5, end: 1 }
+          ]
+        }
+      ]
+    }
+  }
+}
+
 /** ResultPanel 消费的 Aurora API 子集（编辑写库 / 定位输出 / TTS 合成） */
 function stubAurora() {
   const aurora = {
@@ -101,29 +133,10 @@ function stubAurora() {
     },
     models: { list: vi.fn(async () => []) },
     tts: {
-      synthesize: vi.fn(async () => ({
-        record: {
-          ...record,
-          id: 'rec-tts',
-          sourcePath: 'D:/cache/tts/out.wav',
-          sourceType: 'tts' as const,
-          transcriptId: 't-tts'
-        },
-        material,
-        isNewMaterial: true,
-        outputWavPath: 'D:/cache/tts/out.wav',
-        doc: {
-          version: 1 as const,
-          segments: [
-            {
-              text: 'line one',
-              start: 0,
-              end: 1,
-              words: [{ text: 'line', start: 0, end: 0.5 }, { text: 'one', start: 0.5, end: 1 }]
-            }
-          ]
-        }
-      }))
+      // degraded 为可选降级标记（R5）；桩类型显式带上以便用例覆盖
+      synthesize: vi.fn<() => Promise<ReturnType<typeof makeTtsResult> & { degraded?: 'sapi' }>>(
+        async () => makeTtsResult()
+      )
     }
   }
   ;(window as unknown as { aurora: unknown }).aurora = aurora
@@ -173,6 +186,8 @@ function stubPlayer(
 function renderPanel(): void {
   render(
     <MemoryRouter initialEntries={['/recognize']}>
+      {/* App 根部的全局提示条（T6 降级提示）：路由切换不销毁 */}
+      <AppToast />
       <Routes>
         <Route path="/recognize" element={<ResultPanel />} />
         <Route path="/teleprompter" element={<div data-testid="tp-route" />} />
@@ -188,6 +203,7 @@ beforeAll(() => {
 beforeEach(() => {
   stubAurora()
   setResult()
+  useToastStore.setState({ message: null })
   usePlayerStore.setState({ doc: null, media: null, info: null, clock: null, error: null })
   window.matchMedia = vi.fn().mockReturnValue({
     matches: true,
@@ -395,6 +411,33 @@ describe('ResultPanel 送入提词器', () => {
       titleHint: 'sine'
     })
     expect(calls).toEqual(['openFile:D:/cache/tts/out.wav', 'openTranscript'])
+  })
+
+  it('TTS 合成降级 SAPI（degraded 标记）：显示「已降级为系统语音」toast，交接照常', async () => {
+    const aurora = stubAurora()
+    aurora.tts.synthesize.mockResolvedValueOnce({ ...makeTtsResult(), degraded: 'sapi' as const })
+    const { calls } = stubPlayer()
+    setResult({ record: { ...record, sourceType: 'text', language: 'en' }, doc: makeTextDoc() })
+    renderPanel()
+
+    fireEvent.click(screen.getByTestId('tts-practice'))
+    await waitFor(() => expect(screen.getByTestId('tp-route')).toBeInTheDocument())
+
+    // toast 在路由切换后仍可见（AppToast 位于 Routes 之外）
+    expect(screen.getByTestId('app-toast')).toHaveTextContent('已降级为系统语音')
+    expect(calls).toEqual(['openFile:D:/cache/tts/out.wav', 'openTranscript'])
+  })
+
+  it('TTS 合成未降级：不显示降级提示', async () => {
+    stubAurora()
+    stubPlayer()
+    setResult({ record: { ...record, sourceType: 'text', language: 'en' }, doc: makeTextDoc() })
+    renderPanel()
+
+    fireEvent.click(screen.getByTestId('tts-practice'))
+    await waitFor(() => expect(screen.getByTestId('tp-route')).toBeInTheDocument())
+
+    expect(screen.queryByTestId('app-toast')).not.toBeInTheDocument()
   })
 
   it('text 源空白正文：TTS 按钮整体隐藏（只剩仅打开提词器）', () => {

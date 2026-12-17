@@ -162,6 +162,7 @@ const zhCN = {
       },
       sendToTeleprompter: '送入提词器播放',
       ttsThenPractice: 'TTS 合成后练习',
+      ttsDegraded: 'sherpa 引擎暂不可用，已降级为系统语音',
       openOnly: '仅打开提词器',
       mediaUnavailable: '媒体不可用，仅打开文稿',
       editSegment: '编辑',

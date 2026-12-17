@@ -163,6 +163,7 @@ const enUS = {
       },
       sendToTeleprompter: 'Send to teleprompter',
       ttsThenPractice: 'Synthesize with TTS to practice',
+      ttsDegraded: 'Sherpa engine unavailable — degraded to the system voice',
       openOnly: 'Open teleprompter only',
       mediaUnavailable: 'Media unavailable — opening the transcript only',
       editSegment: 'Edit',

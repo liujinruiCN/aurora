@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -45,6 +46,24 @@ function fakeProvider(id: 'sherpa' | 'sapi', durationMs = 4000): FakeTtsProvider
       return { wavPath: opts.wavPath, durationMs }
     }
   }
+}
+
+/** 假 provider：记录调用后抛指定错误（模拟 worker 失败 / 合成失败） */
+function failingProvider(id: 'sherpa' | 'sapi', message: string): FakeTtsProvider {
+  const calls: Array<{ text: string; opts: TtsSynthesizeOptions }> = []
+  return {
+    id,
+    calls,
+    async synthesize(text: string, opts: TtsSynthesizeOptions): Promise<TtsResult> {
+      calls.push({ text, opts })
+      throw new Error(message)
+    }
+  }
+}
+
+/** 与 tts 服务一致的 wav 缓存名：sha256(providerId\nlanguage\ntext).wav */
+function ttsHash(providerId: string, language: string, text: string): string {
+  return createHash('sha256').update(`${providerId}\n${language}\n${text}`, 'utf8').digest('hex')
 }
 
 /** 造一份最小的 sherpa 模型目录（激活判定只看文件存在性） */
@@ -218,6 +237,65 @@ describe('createTtsService', () => {
     })
     await expect(service.synthesize('   ', { language: 'en' })).rejects.toThrow('empty text')
   })
+
+  it('sherpa worker 失败（R5）→ 本次降级 SAPI 并返回 degraded 标记', async () => {
+    const modelsDir = await tempDir('aurora-tts-degrade-')
+    await makeSherpaModelDir(modelsDir)
+    const outDir = await tempDir('aurora-tts-degrade-out-')
+    const sherpa = failingProvider('sherpa', 'sherpa-worker-failed: worker exited (1)')
+    const sapi = fakeProvider('sapi', 3000)
+    const service = createTtsService({
+      modelsDir,
+      tmpDir: outDir,
+      ffprobeBin: 'ffprobe.exe',
+      sherpa,
+      sapi
+    })
+
+    const result = await service.synthesize('你好', { language: 'zh' })
+    expect(sherpa.calls).toHaveLength(1)
+    expect(sapi.calls).toHaveLength(1)
+    expect(result.degraded).toBe('sapi')
+    expect(result.durationMs).toBe(3000)
+    // 降级后的 wav 落在 sapi 命名空间（hash 含实际 provider id）
+    expect(result.wavPath).toBe(join(outDir, `${ttsHash('sapi', 'zh', '你好')}.wav`))
+    expect(result.doc.segments.map((segment) => segment.text)).toEqual(['你好'])
+  })
+
+  it('sherpa 非 worker 错误不降级，直接抛出', async () => {
+    const modelsDir = await tempDir('aurora-tts-nodegrade-')
+    await makeSherpaModelDir(modelsDir)
+    const outDir = await tempDir('aurora-tts-nodegrade-out-')
+    const sherpa = failingProvider('sherpa', 'sherpa tts failed: model exploded')
+    const sapi = fakeProvider('sapi')
+    const service = createTtsService({
+      modelsDir,
+      tmpDir: outDir,
+      ffprobeBin: 'ffprobe.exe',
+      sherpa,
+      sapi
+    })
+
+    await expect(service.synthesize('你好', { language: 'zh' })).rejects.toThrow(
+      'sherpa tts failed: model exploded'
+    )
+    expect(sapi.calls).toHaveLength(0)
+  })
+
+  it('sherpa worker 失败且无 SAPI 时保持原错误', async () => {
+    const modelsDir = await tempDir('aurora-tts-degrade-nosapi-')
+    await makeSherpaModelDir(modelsDir)
+    const outDir = await tempDir('aurora-tts-degrade-nosapi-out-')
+    const service = createTtsService({
+      modelsDir,
+      tmpDir: outDir,
+      ffprobeBin: 'ffprobe.exe',
+      sherpa: failingProvider('sherpa', 'sherpa-worker-failed: boom')
+    })
+    await expect(service.synthesize('你好', { language: 'zh' })).rejects.toThrow(
+      'sherpa-worker-failed: boom'
+    )
+  })
 })
 
 // ------------------------------------------------------------ sherpa provider
@@ -234,55 +312,23 @@ describe('sherpa provider', () => {
     expect(findSherpaModelDir(modelsDir)).toBe(dir)
   })
 
-  it('注入假模块时按 vits 配置合成并写出 16-bit WAV', async () => {
-    const modelsDir = await tempDir('aurora-tts-sherpa-')
-    const dir = await makeSherpaModelDir(modelsDir)
-    const outDir = await tempDir('aurora-tts-sherpa-out-')
-    const wavPath = join(outDir, 'out.wav')
-
-    const generate = vi.fn(() => ({
-      samples: new Float32Array([0, 1, -1, 0.5]),
-      sampleRate: 22050
-    }))
-    const OfflineTts = vi.fn(function (this: unknown, _config: unknown) {
-      return { sampleRate: 22050, generate }
-    })
-    const provider = createSherpaProvider({
-      modelsDir,
-      ffprobeBin: 'ffprobe.exe',
-      loadModule: () => ({ OfflineTts }),
-      probe: async () => 4000
-    })
-
-    const result = await provider.synthesize('你好', { language: 'zh', wavPath })
-    expect(result).toEqual({ wavPath, durationMs: 4000 })
-    expect(OfflineTts).toHaveBeenCalledWith({
-      model: { vits: { model: join(dir, 'model.onnx'), tokens: join(dir, 'tokens.txt') } },
-      numThreads: 1
-    })
-    expect(generate).toHaveBeenCalledWith({ text: '你好', sid: 0, speed: 1 })
-
-    const buf = await readFile(wavPath)
-    expect(buf.length).toBe(44 + 4 * 2)
-    expect(buf.toString('ascii', 0, 4)).toBe('RIFF')
-    expect(buf.toString('ascii', 8, 12)).toBe('WAVE')
-    expect(buf.readUInt32LE(24)).toBe(22050)
-    expect(buf.readUInt16LE(34)).toBe(16)
-    expect(buf.readUInt32LE(40)).toBe(8)
-  })
-
-  it('模型缺失时合成报错', async () => {
+  it('模型缺失时合成报错（worker 不启动）', async () => {
     const modelsDir = await tempDir('aurora-tts-sherpa-missing-')
     const outDir = await tempDir('aurora-tts-sherpa-missing-out-')
+    const workerFactory = vi.fn(() => {
+      throw new Error('should not spawn')
+    })
     const provider = createSherpaProvider({
       modelsDir,
       ffprobeBin: 'ffprobe.exe',
-      loadModule: () => ({ OfflineTts: class {} }),
+      workerFactory,
+      workerPath: 'fake.mjs',
       probe: async () => 1
     })
     await expect(
       provider.synthesize('hi', { language: 'en', wavPath: join(outDir, 'x.wav') })
     ).rejects.toThrow('sherpa tts model not found')
+    expect(workerFactory).not.toHaveBeenCalled()
   })
 })
 

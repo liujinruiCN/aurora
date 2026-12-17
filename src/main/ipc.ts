@@ -408,7 +408,13 @@ export function bindTts(ipc: IpcHandleLike, deps: TtsIpcDeps): void {
       durationMs: synth.durationMs,
       titleHint
     })
-    // T8：doc 随结果返回，「TTS 合成后练习」直接 openTranscript（词级时间已就绪）
-    return { ...registered, outputWavPath: synth.wavPath, doc: synth.doc }
+    // T8：doc 随结果返回，「TTS 合成后练习」直接 openTranscript（词级时间已就绪）；
+    // Plan 4 T6 / R5：sherpa worker 失败降级 SAPI 时透传 degraded 标记（UI 提示）
+    return {
+      ...registered,
+      outputWavPath: synth.wavPath,
+      doc: synth.doc,
+      ...(synth.degraded === undefined ? {} : { degraded: synth.degraded })
+    }
   })
 }

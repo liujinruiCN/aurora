@@ -1,58 +1,65 @@
 import { existsSync, readdirSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import type { TtsProvider, TtsResult, TtsSynthesizeOptions } from '@shared/providers'
 import { probeDurationMs } from './ffprobe'
 
 /**
- * sherpa-onnx VITS TTS provider —— 首选路径（Ruling Q17：仅当模型目录存在时
- * 运行时激活；sherpa-onnx-node 缺失/加载失败不崩应用，由服务层回退 SAPI）。
+ * sherpa-onnx VITS TTS provider —— 首选路径（Plan 4 T6：worker 线程化）。
  *
- * 模型目录约定（任一存在即激活，优先级按数组顺序）：
+ * 原生模块 sherpa-onnx-node 的加载与推理全部在 `tts-sherpa-worker.mjs`（worker_threads）
+ * 内完成，主进程只负责：懒启动 worker 一次、请求排队/超时、WAV 编码落盘、时长探测。
+ * 协议：
+ *   主线程 → worker：{ type: 'init', modelDir } | { type: 'synth', id, text, speed }
+ *   worker → 主线程：{ type: 'ready' } | { type: 'result', id, samples, sampleRate } | { type: 'error', id?, message }
+ *
+ * 故障语义（Ruling R5）：
+ * - worker exit / init 失败 / 合成超时（默认 120s）→ 拒绝全部在途请求并 mark dead，
+ *   provider 抛 `sherpa-worker-failed: ...`；下一次 synth 尝试一次重启，重启再失败即抛错。
+ * - TTS 服务捕获含 `sherpa-worker-failed` 的错误 → 本次请求降级 SAPI 并带 degraded 标记。
+ *
+ * 沙箱模型目录约定（运行时激活，任一存在即激活，优先级按数组顺序）：
  *   `<modelsDir>/tts-zh/`     ← 首选（如 vits-melo-tts-zh_en 解压内容）
  *   `<modelsDir>/tts-sherpa/` ← 备用
- * 激活判定 = 目录内存在 `*.onnx`（优先 model.onnx）且存在 `tokens.txt`；
- * 若同目录有 `lexicon.txt` 则一并传入（部分中文 VITS 模型需要）。
+ * 激活判定 = 目录内存在 `*.onnx`（优先 model.onnx）且存在 `tokens.txt`（lexicon.txt 可选）。
  *
- * API 形状（依据 sherpa-onnx-node@2.0.4 的 JSDoc typings：该包**没有 .d.ts**，
- * 类型在 node_modules/sherpa-onnx-node/types.js 中以 @typedef 声明）：
- *   new OfflineTts({ model: { vits: { model, tokens, lexicon? } }, numThreads })
- *   tts.generate({ text, sid, speed }) → { samples: Float32Array, sampleRate }
- *   tts.sampleRate / tts.numSpeakers
- *
- * durationMs 优先 ffprobe（校验落盘 wav），ffprobe 不可用时回退
- * `samples.length / sampleRate * 1000`（brief 公式）。
+ * worker 脚本路径（记录实际方案，Plan 4 T6）：
+ * `import.meta.url` 在 vitest（ESM 直跑源码）下指向本源文件，取同目录 worker 即可；
+ * electron-vite 主进程为 CJS 产物，rolldown 对非 ESM 输出把 `import.meta.url`
+ * polyfill 为 `pathToFileURL(__filename).href`（已核实 out/main/index.js），
+ * 构建插件（electron.vite.config.ts）把 worker 原样 emit 到 out/main/ 与 index.js 同目录，
+ * 因此同一表达式在开发与打包产物中都能解析到 worker。
  */
 
 /** 候选模型目录名（顺序即优先级；同时记录在 resources/bin/README.md） */
 export const SHERPA_MODEL_DIR_NAMES = ['tts-zh', 'tts-sherpa'] as const
 
-/** vits 配置中的路径集合（与 OfflineTtsVitsModelConfig 对齐） */
-export interface SherpaVitsConfig {
-  model: string
-  tokens: string
-  lexicon?: string
+/** worker 失败错误前缀（服务层据此降级 SAPI，Ruling R5） */
+export const SHERPA_WORKER_FAILED = 'sherpa-worker-failed'
+
+/** worker 脚本文件名（与 tts-sherpa-worker.mjs 同目录） */
+export const SHERPA_WORKER_FILE = 'tts-sherpa-worker.mjs'
+
+const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_SAMPLE_RATE = 22050
+
+/**
+ * worker_threads.Worker 的最小结构（测试注入 FakeWorker；不直接依赖 Worker 类型，
+ * 便于单测模拟 message/error/exit 事件）。
+ */
+export interface SherpaWorkerHandle {
+  on(event: string, listener: (...args: unknown[]) => void): unknown
+  postMessage(message: unknown): void
+  terminate(): unknown
 }
 
-interface SherpaTtsConfig {
-  model: { vits: SherpaVitsConfig }
-  numThreads?: number
-}
+export type SherpaWorkerFactory = (workerPath: string) => SherpaWorkerHandle
 
-export interface SherpaGeneratedAudio {
+export interface SherpaAudio {
   samples: Float32Array
   sampleRate: number
-}
-
-interface SherpaOfflineTtsHandle {
-  sampleRate: number
-  generate(request: { text: string; sid: number; speed: number }): SherpaGeneratedAudio
-}
-
-/** sherpa-onnx-node 的最小结构（原生模块；不提供 .d.ts，仅运行时 require） */
-export interface SherpaModule {
-  OfflineTts: new (config: SherpaTtsConfig) => SherpaOfflineTtsHandle
 }
 
 /** 目录内查找 VITS 主模型：优先 model.onnx，其次首个 *.onnx */
@@ -77,16 +84,6 @@ export function findSherpaModelDir(modelsDir: string): string | null {
     return dir
   }
   return null
-}
-
-/** 解析 vits 配置（lexicon.txt 可选）；缺文件抛错 */
-export function resolveSherpaVitsConfig(modelDir: string): SherpaVitsConfig {
-  const model = findOnnxFile(modelDir)
-  if (model === null) throw new Error('sherpa tts model not found')
-  const tokens = join(modelDir, 'tokens.txt')
-  if (!existsSync(tokens)) throw new Error('sherpa tts tokens not found')
-  const lexicon = join(modelDir, 'lexicon.txt')
-  return existsSync(lexicon) ? { model, tokens, lexicon } : { model, tokens }
 }
 
 /**
@@ -116,77 +113,246 @@ export function encodeWav16(samples: Float32Array, sampleRate: number): Buffer {
   return buf
 }
 
+/** 默认 worker 路径：与本文件同目录（见文件头「worker 脚本路径」注释） */
+export function defaultSherpaWorkerPath(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), SHERPA_WORKER_FILE)
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
 export interface SherpaProviderDeps {
   /** 模型根目录（<userData>/models 或 resources/models） */
   modelsDir: string
   /** ffprobe.exe 绝对路径（durationMs 探测；失败回退采样数换算） */
   ffprobeBin: string
-  /** 测试注入：动态加载原生模块（默认 createRequire('sherpa-onnx-node')） */
-  loadModule?: () => unknown
   /** 测试注入：wav 时长探测（默认 ffprobe） */
   probe?: (wavPath: string) => Promise<number>
+  /** 测试注入：worker 工厂（默认 new Worker(workerPath)） */
+  workerFactory?: SherpaWorkerFactory
+  /** 测试注入：worker 脚本路径（默认与本文件同目录） */
+  workerPath?: string
+  /** 测试注入：init/单次合成超时（默认 120s） */
+  timeoutMs?: number
+}
+
+interface PendingRequest {
+  resolve(audio: SherpaAudio): void
+  reject(err: Error): void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface ReadyWaiter {
+  resolve(): void
+  reject(err: Error): void
+  timer: ReturnType<typeof setTimeout>
 }
 
 /**
- * 默认加载器：在函数内惰性 require，避免打包/启动阶段因原生模块缺失而崩溃；
- * 主进程为 CJS 输出时 `__filename` 可用；ESM（如 vitest）下回退 cwd 锚点。
+ * 创建 sherpa provider：懒启动 worker 一次；synth 串行（Promise 链）；
+ * 全部故障路径统一抛 `sherpa-worker-failed: ...`（服务层降级钩子）。
  */
-function defaultLoadModule(): unknown {
-  let requireFrom: NodeRequire
-  try {
-    requireFrom = createRequire(__filename)
-  } catch {
-    requireFrom = createRequire(join(process.cwd(), 'package.json'))
-  }
-  return requireFrom('sherpa-onnx-node') as unknown
-}
-
 export function createSherpaProvider(deps: SherpaProviderDeps): TtsProvider {
-  const loadModule = deps.loadModule ?? defaultLoadModule
   const probe = deps.probe ?? ((wavPath: string) => probeDurationMs(deps.ffprobeBin, wavPath))
+  const workerPath = deps.workerPath ?? defaultSherpaWorkerPath()
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const factory: SherpaWorkerFactory =
+    deps.workerFactory ?? ((path) => new Worker(path) as unknown as SherpaWorkerHandle)
+
+  /** 当前 worker（null = 未启动或已死亡；下次 synth 触发一次重启） */
+  let worker: SherpaWorkerHandle | null = null
+  let ready = false
+  let nextId = 1
+  const pending = new Map<number, PendingRequest>()
+  let readyWaiter: ReadyWaiter | null = null
+  /** 串行链：所有 synth（含 init/重启）排队执行，保证协议顺序与单例语义 */
+  let chain: Promise<unknown> = Promise.resolve()
+
+  function failPending(message: string): void {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(new Error(message))
+    }
+    pending.clear()
+  }
+
+  function failReadyWaiter(message: string): void {
+    const waiter = readyWaiter
+    readyWaiter = null
+    if (waiter !== null) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(message))
+    }
+  }
+
+  /** 标记 worker 不可用：终止、拒绝全部在途请求（Ruling R5：一次失败即整体失效） */
+  function killWorker(message: string): void {
+    const dying = worker
+    worker = null
+    ready = false
+    failReadyWaiter(message)
+    failPending(message)
+    if (dying !== null) {
+      try {
+        dying.terminate()
+      } catch {
+        // worker 可能已退出；终止失败不影响故障标记
+      }
+    }
+  }
+
+  function onMessage(message: unknown): void {
+    if (message === null || typeof message !== 'object') return
+    const msg = message as {
+      type?: unknown
+      id?: unknown
+      message?: unknown
+      samples?: unknown
+      sampleRate?: unknown
+    }
+    if (msg.type === 'ready') {
+      ready = true
+      const waiter = readyWaiter
+      readyWaiter = null
+      if (waiter !== null) {
+        clearTimeout(waiter.timer)
+        waiter.resolve()
+      }
+      return
+    }
+    if (msg.type === 'result') {
+      const id = typeof msg.id === 'number' ? msg.id : -1
+      const entry = pending.get(id)
+      if (entry === undefined) return
+      pending.delete(id)
+      clearTimeout(entry.timer)
+      const samples = msg.samples
+      if (!(samples instanceof Float32Array) || samples.length === 0) {
+        entry.reject(new Error(`${SHERPA_WORKER_FAILED}: empty audio`))
+        return
+      }
+      const sampleRate =
+        typeof msg.sampleRate === 'number' && msg.sampleRate > 0
+          ? msg.sampleRate
+          : DEFAULT_SAMPLE_RATE
+      entry.resolve({ samples, sampleRate })
+      return
+    }
+    if (msg.type === 'error') {
+      const detail =
+        typeof msg.message === 'string' && msg.message.length > 0
+          ? msg.message
+          : 'unknown worker error'
+      if (typeof msg.id === 'number') {
+        const entry = pending.get(msg.id)
+        if (entry === undefined) return
+        pending.delete(msg.id)
+        clearTimeout(entry.timer)
+        entry.reject(new Error(`${SHERPA_WORKER_FAILED}: ${detail}`))
+      } else {
+        // 无 id：init 失败，worker 整体不可用
+        killWorker(`${SHERPA_WORKER_FAILED}: ${detail}`)
+      }
+    }
+  }
+
+  /** 启动 worker 并等待 ready（init 失败/超时/退出都会以 sherpa-worker-failed 拒绝） */
+  function spawnWorker(modelDir: string): Promise<void> {
+    let spawned: SherpaWorkerHandle
+    try {
+      spawned = factory(workerPath)
+    } catch (err) {
+      return Promise.reject(new Error(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`))
+    }
+    worker = spawned
+    ready = false
+    // 迟到的消息（worker 已被换下/终止）一律忽略，避免旧 worker 复活状态
+    spawned.on('message', (message) => {
+      if (worker !== spawned) return
+      onMessage(message)
+    })
+    spawned.on('error', (err) => {
+      if (worker !== spawned) return
+      killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
+    })
+    spawned.on('exit', (code) => {
+      if (worker !== spawned) return
+      killWorker(
+        `${SHERPA_WORKER_FAILED}: worker exited (${typeof code === 'number' ? code : 'unknown'})`
+      )
+    })
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (readyWaiter === null) return
+        killWorker(`${SHERPA_WORKER_FAILED}: init timeout after ${timeoutMs}ms`)
+      }, timeoutMs)
+      readyWaiter = { resolve, reject, timer }
+      try {
+        spawned.postMessage({ type: 'init', modelDir })
+      } catch (err) {
+        killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
+      }
+    })
+  }
+
+  /** 单次合成请求（超时按 worker 故障处理：拒绝全部在途并终止） */
+  function requestSynth(text: string, speed: number): Promise<SherpaAudio> {
+    const active = worker
+    if (active === null) {
+      return Promise.reject(new Error(`${SHERPA_WORKER_FAILED}: worker unavailable`))
+    }
+    const id = nextId++
+    return new Promise<SherpaAudio>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        killWorker(`${SHERPA_WORKER_FAILED}: timeout after ${timeoutMs}ms`)
+      }, timeoutMs)
+      pending.set(id, { resolve, reject, timer })
+      try {
+        active.postMessage({ type: 'synth', id, text, speed })
+      } catch (err) {
+        killWorker(`${SHERPA_WORKER_FAILED}: ${errorMessage(err)}`)
+      }
+    })
+  }
+
+  /** 串行执行（失败不中断后续任务），保证同一时刻至多一个在途合成 */
+  function runSerial<T>(job: () => Promise<T>): Promise<T> {
+    const run = chain.then(job, job)
+    chain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
 
   return {
     id: 'sherpa',
     async synthesize(text: string, opts: TtsSynthesizeOptions): Promise<TtsResult> {
-      const modelDir = findSherpaModelDir(deps.modelsDir)
-      if (modelDir === null) throw new Error('sherpa tts model not found')
-      const vits = resolveSherpaVitsConfig(modelDir)
+      return runSerial(async () => {
+        const modelDir = findSherpaModelDir(deps.modelsDir)
+        if (modelDir === null) throw new Error('sherpa tts model not found')
+        if (worker === null || !ready) {
+          // 惰性启动 / 崩溃后的一次重启（重启再失败即抛 sherpa-worker-failed）
+          await spawnWorker(modelDir)
+        }
+        const audio = await requestSynth(text, 1)
+        if (!(audio.samples instanceof Float32Array) || audio.samples.length === 0) {
+          throw new Error('sherpa tts returned no audio')
+        }
 
-      let moduleTyped: SherpaModule
-      try {
-        moduleTyped = loadModule() as SherpaModule
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        throw new Error(`sherpa-onnx-node unavailable: ${message}`)
-      }
+        await mkdir(dirname(opts.wavPath), { recursive: true })
+        await writeFile(opts.wavPath, encodeWav16(audio.samples, audio.sampleRate))
 
-      let audio: SherpaGeneratedAudio
-      try {
-        const tts = new moduleTyped.OfflineTts({
-          model: { vits },
-          numThreads: 1
-        })
-        audio = tts.generate({ text, sid: 0, speed: 1 })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        throw new Error(`sherpa tts failed: ${message}`)
-      }
-      if (!(audio.samples instanceof Float32Array) || audio.samples.length === 0) {
-        throw new Error('sherpa tts returned no audio')
-      }
-      const sampleRate = audio.sampleRate > 0 ? audio.sampleRate : 22050
-
-      await mkdir(dirname(opts.wavPath), { recursive: true })
-      await writeFile(opts.wavPath, encodeWav16(audio.samples, sampleRate))
-
-      const fallback = Math.max(0, Math.round((audio.samples.length / sampleRate) * 1000))
-      let durationMs: number
-      try {
-        durationMs = await probe(opts.wavPath)
-      } catch {
-        durationMs = fallback
-      }
-      return { wavPath: opts.wavPath, durationMs }
+        const fallback = Math.max(0, Math.round((audio.samples.length / audio.sampleRate) * 1000))
+        let durationMs: number
+        try {
+          durationMs = await probe(opts.wavPath)
+        } catch {
+          durationMs = fallback
+        }
+        return { wavPath: opts.wavPath, durationMs }
+      })
     }
   }
 }

@@ -12,6 +12,7 @@ import { Card } from '../../../components/ui/card'
 import { handoffToTeleprompter, type HandoffMediaMode, type HandoffRecord } from '../../../lib/handoff'
 import { formatTime } from '../../../lib/playback/format'
 import { usePlayerStore } from '../../../state/player'
+import { useToastStore } from '../../../state/toast'
 import { baseNameOf, useRecognizeStore } from '../../../state/recognize'
 
 /**
@@ -232,6 +233,9 @@ export function ResultPanel(): React.JSX.Element | null {
         language: ttsLanguageOf(record.language),
         titleHint: record.title
       })
+      // Ruling R5：sherpa worker 失败已降级系统语音 → 全局 toast 提示后照常交接
+      // （toast 由 App 根部渲染，跳转提词器后仍可见）
+      if (synthesized.degraded === 'sapi') useToastStore.getState().show(t('recognize.ttsDegraded'))
       await handoffRecord(synthesized.record, synthesized.doc)
     } catch (err) {
       setError(errorMessage(err))

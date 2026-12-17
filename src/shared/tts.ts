@@ -29,10 +29,13 @@ export interface TtsSynthesizeInput {
 /**
  * tts:synthesize 返回：注册结果 + 合成出的 wav 路径 + 词级正文。
  * doc 供结果面板「TTS 合成后练习」直接 openTranscript（T8）。
+ * degraded（Plan 4 T6 / Ruling R5）：sherpa worker 失败后本次请求已降级系统语音，
+ * UI 据此提示「已降级为系统语音」。
  */
 export type TtsSynthesizeResult = RegisterResult & {
   outputWavPath: string
   doc: TranscriptDoc
+  degraded?: 'sapi'
 }
 
 /** CJK 判定（Han/假名/Hangul；与 interpolate/whisper provider 的口径一致） */
