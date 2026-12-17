@@ -8,6 +8,11 @@ import type { ModelId, ModelProgressEvent, ModelStatus } from './models'
 import type { TranscriptDoc } from './transcript'
 import type { TtsSynthesizeInput, TtsSynthesizeResult } from './tts'
 import type { WeekSet } from './weekset'
+import type {
+  ToolboxProgressEvent,
+  ToolboxRunInput,
+  ToolboxRunResult
+} from './toolbox'
 
 export const IPC = {
   settingsGet: 'settings:get',
@@ -51,7 +56,13 @@ export const IPC = {
   activitySummary: 'activity:summary',
   /** 每周抽题（Plan 4 T2）：同周幂等读取 / 覆盖重抽 */
   weekGet: 'week:get',
-  weekRedraw: 'week:redraw'
+  weekRedraw: 'week:redraw',
+  /** 媒体工具箱（Plan 5 T1）：任务启动立即返回 taskId，进度/结果走 toolbox:progress 广播 */
+  toolboxRun: 'toolbox:run',
+  /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
+  toolboxProgress: 'toolbox:progress',
+  /** 输出文件定位：shell.showItemInFolder（校验路径存在） */
+  toolboxReveal: 'toolbox:reveal'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -175,5 +186,13 @@ export interface AuroraApi {
     get(): Promise<WeekSet>
     /** 重抽本周任务并覆盖已存结果 */
     redraw(): Promise<WeekSet>
+  }
+  toolbox: {
+    /** 启动一个媒体工具箱任务（立即返回 taskId，进度/结果经 onProgress 事件流） */
+    run(input: ToolboxRunInput): Promise<ToolboxRunResult>
+    /** 订阅任务进度广播（done 携带 outputPath 或 error），返回退订函数 */
+    onProgress(cb: (event: ToolboxProgressEvent) => void): () => void
+    /** 在系统文件管理器中定位输出文件（主进程校验路径存在） */
+    reveal(path: string): Promise<void>
   }
 }

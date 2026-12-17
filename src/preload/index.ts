@@ -3,6 +3,7 @@ import type { AuroraApi } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
 import type { ModelProgressEvent } from '@shared/models'
 import type { JobEvent } from '@shared/recognition'
+import type { ToolboxProgressEvent } from '@shared/toolbox'
 
 // P11：app:openFile 是一次性广播，可能在页面订阅前到达（preload 先于 React 挂载，
 // 路由又是 lazy 加载）。无订阅者时先暂存，首个订阅者在注册后立即收到并清空。
@@ -108,6 +109,18 @@ const api: AuroraApi = {
   week: {
     get: () => ipcRenderer.invoke(IPC.weekGet),
     redraw: () => ipcRenderer.invoke(IPC.weekRedraw)
+  },
+  toolbox: {
+    run: (input) => ipcRenderer.invoke(IPC.toolboxRun, input),
+    onProgress: (cb) => {
+      // 广播事件（非一次性），退订时须移除同一 listener 引用
+      const listener = (_event: unknown, event: ToolboxProgressEvent): void => cb(event)
+      ipcRenderer.on(IPC.toolboxProgress, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.toolboxProgress, listener)
+      }
+    },
+    reveal: (path) => ipcRenderer.invoke(IPC.toolboxReveal, path)
   }
 }
 

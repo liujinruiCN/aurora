@@ -1,13 +1,10 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import type { ModuleManifest } from './manifest'
-import { UnderConstructionPage } from './placeholders/page'
 
 export interface ModuleEntry {
   manifest: ModuleManifest
   Page: LazyExoticComponent<ComponentType>
 }
-
-const placeholder = lazy(async () => ({ default: UnderConstructionPage }))
 
 export const moduleRegistry: ModuleEntry[] = [
   {
@@ -32,7 +29,7 @@ export const moduleRegistry: ModuleEntry[] = [
   },
   {
     manifest: { id: 'toolbox', order: 5, route: '/toolbox', icon: 'toolbox', titleKey: 'nav.toolbox', descriptionKey: 'dashboard.cardToolbox' },
-    Page: placeholder
+    Page: lazy(async () => import('./toolbox/page'))
   },
   {
     manifest: { id: 'settings', order: 6, route: '/settings', icon: 'gear-six', titleKey: 'nav.settings' },

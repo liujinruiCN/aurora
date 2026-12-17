@@ -19,6 +19,7 @@ import {
   bindRecognitionReveal,
   bindSettings,
   bindStats,
+  bindToolbox,
   bindTts,
   bindWeek
 } from './ipc'
@@ -36,6 +37,7 @@ import { createWhisperProvider } from './services/providers/whisper-cli'
 import { createRecognitionService } from './services/recognition'
 import { createSettingsService } from './services/settings'
 import { createStatsService } from './services/stats'
+import { createToolboxService } from './services/toolbox'
 import { createTtsService } from './services/tts'
 import { createWeekService } from './services/week'
 
@@ -183,6 +185,20 @@ if (!app.requestSingleInstanceLock()) {
         sherpa: createSherpaProvider({ modelsDir, ffprobeBin })
       }),
       library
+    })
+    // 媒体工具箱（Plan 5 T1）：convert / extract / trim / loudnorm；
+    // 输出落 <源目录>/aurora-toolbox/，进度与结果经 toolbox:progress 广播。
+    bindToolbox(ipcMain, {
+      service: createToolboxService({
+        ffmpegBin: join(binsDir, 'ffmpeg.exe'),
+        ffprobeBin
+      }),
+      broadcast: (channel, payload) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          win.webContents.send(channel, payload)
+        }
+      },
+      shell
     })
     // 自定义媒体协议：aurora-media://file/<encodeURIComponent(path)> → 本地文件。
     // 测试/热重启下可能已注册，守卫后静默跳过。

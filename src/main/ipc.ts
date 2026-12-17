@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { extname } from 'node:path'
 import type {
   OpenDialogOptions,
   OpenDialogReturnValue,
@@ -16,6 +18,14 @@ import { parseJson } from '@shared/transcript/parse-json'
 import { ALL_MATERIAL_CATEGORIES, type MaterialCategory } from '@shared/library'
 import { TTS_LANGUAGES } from '@shared/tts'
 import type { WeekSet } from '@shared/weekset'
+import {
+  MAX_TRIM_SEC,
+  TOOLBOX_FORMATS,
+  TOOLBOX_SOURCE_EXTENSIONS,
+  TOOLBOX_TASKS,
+  type ToolboxOptions,
+  type ToolboxTask
+} from '@shared/toolbox'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
 import { MODEL_CATALOG, type DownloadProgress } from './services/models'
@@ -23,6 +33,7 @@ import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
 import type { SettingsService } from './services/settings'
 import type { StatsService } from './services/stats'
+import type { ToolboxService } from './services/toolbox'
 import type { WeekService } from './services/week'
 import { sha256File, type TtsService } from './services/tts'
 
@@ -477,6 +488,104 @@ export function bindStats(ipc: IpcHandleLike, svc: StatsService): void {
 export function bindWeek(ipc: IpcHandleLike, svc: WeekService): void {
   ipc.handle(IPC.weekGet, (): Promise<WeekSet> => svc.get())
   ipc.handle(IPC.weekRedraw, (): Promise<WeekSet> => svc.redraw())
+}
+
+const TOOLBOX_EXTENSIONS = new Set<string>(TOOLBOX_SOURCE_EXTENSIONS)
+
+/** 按任务校验 options：convert/extract 需合法 targetFormat；trim 需 0≤start<end≤86400 */
+function assertToolboxOptions(task: ToolboxTask, value: unknown): ToolboxOptions {
+  if (value === undefined) value = {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('invalid toolbox options')
+  }
+  const raw = value as Record<string, unknown>
+  if (task === 'convert' || task === 'extract') {
+    const format = raw['targetFormat']
+    if (
+      typeof format !== 'string' ||
+      !(TOOLBOX_FORMATS as readonly string[]).includes(format)
+    ) {
+      throw new Error('invalid target format')
+    }
+    return { targetFormat: format as ToolboxOptions['targetFormat'] }
+  }
+  if (task === 'trim') {
+    const start = raw['startSec']
+    const end = raw['endSec']
+    if (
+      typeof start !== 'number' ||
+      !Number.isFinite(start) ||
+      typeof end !== 'number' ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      start >= end ||
+      end > MAX_TRIM_SEC
+    ) {
+      throw new Error('invalid trim range')
+    }
+    return { startSec: start, endSec: end }
+  }
+  // loudnorm 无参数
+  return {}
+}
+
+export interface ToolboxIpcDeps {
+  service: ToolboxService
+  /** 主进程 → 所有窗口广播（BrowserWindow.getAllWindows()） */
+  broadcast: (channel: string, payload: unknown) => void
+  /** toolbox:reveal 的 shell.showItemInFolder（测试可注入桩） */
+  shell: ShellLike
+  /** 测试注入：taskId 生成（默认 randomUUID） */
+  taskIdGen?: () => string
+}
+
+/**
+ * 媒体工具箱 IPC（Plan 5 T1）：
+ * - `toolbox:run` 校验任务/路径存在性/后缀白名单/参数边界后异步启动，
+ *   立即返回 `{taskId}`；进度与结果经 `toolbox:progress` 广播
+ *   （`{taskId, progress}`，结束时 done:true + outputPath 或 error）；
+ * - 同时仅放行一个任务（避免 ffmpeg 并发互踩输出目录）；
+ * - `toolbox:reveal` 校验路径存在后 shell.showItemInFolder。
+ */
+export function bindToolbox(ipc: IpcHandleLike, deps: ToolboxIpcDeps): void {
+  let inFlight = false
+  const taskIdGen = deps.taskIdGen ?? randomUUID
+
+  ipc.handle(IPC.toolboxRun, (_event, payload) => {
+    const raw = (payload ?? {}) as Partial<Record<'task' | 'path' | 'options', unknown>>
+    const task = raw.task
+    if (typeof task !== 'string' || !(TOOLBOX_TASKS as readonly string[]).includes(task)) {
+      throw new Error('invalid toolbox task')
+    }
+    assertPath(raw.path)
+    const ext = extname(raw.path).slice(1).toLowerCase()
+    if (!TOOLBOX_EXTENSIONS.has(ext)) throw new Error('unsupported file type')
+    const options = assertToolboxOptions(task as ToolboxTask, raw.options)
+    if (inFlight) throw new Error('toolbox task already running')
+
+    inFlight = true
+    const taskId = taskIdGen()
+    const input = { task: task as ToolboxTask, path: raw.path, options }
+    const emit = (event: { progress: number; done?: boolean; error?: string; outputPath?: string }): void => {
+      deps.broadcast(IPC.toolboxProgress, { taskId, ...event })
+    }
+    void deps.service
+      .run(input, { onProgress: (progress) => emit({ progress }) })
+      .then((result) => emit({ progress: 1, done: true, outputPath: result.outputPath }))
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err)
+        emit({ progress: 0, done: true, error: message })
+      })
+      .finally(() => {
+        inFlight = false
+      })
+    return { taskId }
+  })
+
+  ipc.handle(IPC.toolboxReveal, (_event, path) => {
+    assertPath(path)
+    deps.shell.showItemInFolder(path)
+  })
 }
 
 const TTS_MAX_TEXT_CHARS = 20000

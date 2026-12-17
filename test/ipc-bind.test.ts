@@ -9,12 +9,14 @@ import {
   bindRecognition,
   bindRecognitionReveal,
   bindSettings,
+  bindToolbox,
   bindTts,
   bindWeek
 } from '../src/main/ipc'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
+import type { ToolboxService } from '../src/main/services/toolbox'
 import type { TtsService } from '../src/main/services/tts'
 import type { DownloadProgress } from '../src/main/services/models'
 import { IPC, type AppPaths } from '../src/shared/ipc'
@@ -710,5 +712,219 @@ describe('bindWeek（Plan 4 T2 每周抽题）', () => {
     expect(svc.get).toHaveBeenCalledTimes(1)
     expect(await ipc.invoke(IPC.weekRedraw)).toEqual({ ...set, createdAt: 2 })
     expect(svc.redraw).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('bindToolbox（Plan 5 T1 媒体工具箱）', () => {
+  /** 手动 settle 的服务桩：启动后立即上报一次 0.5 进度 */
+  function fakeToolbox() {
+    let resolveRun: ((value: { outputPath: string }) => void) | null = null
+    let rejectRun: ((err: Error) => void) | null = null
+    const run = vi.fn(
+      (
+        _input: { task: string; path: string; options: unknown },
+        ctx: { onProgress(progress: number): void }
+      ) => {
+        ctx.onProgress(0.5)
+        return new Promise<{ outputPath: string }>((resolve, reject) => {
+          resolveRun = resolve
+          rejectRun = reject
+        })
+      }
+    )
+    return {
+      run,
+      resolveRun(outputPath: string): void {
+        resolveRun?.({ outputPath })
+      },
+      rejectRun(err: Error): void {
+        rejectRun?.(err)
+      }
+    }
+  }
+
+  /** 让 fire-and-forget 的微任务链落定 */
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+  /** 计数 taskId 生成器 */
+  function counter(): () => string {
+    let n = 0
+    return () => `task-${++n}`
+  }
+
+  it('校验矩阵：任务枚举 / 路径存在性 / 后缀白名单 / 目标格式 / 裁剪区间', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-toolbox-'))
+    try {
+      const wav = join(dir, 'a.wav')
+      const txt = join(dir, 'notes.txt')
+      await writeFile(wav, '')
+      await writeFile(txt, 'x', 'utf8')
+      const ipc = fakeIpc()
+      const svc = fakeToolbox()
+      bindToolbox(ipc, {
+        service: svc as unknown as ToolboxService,
+        broadcast: () => undefined,
+        shell: { showItemInFolder: vi.fn() },
+        taskIdGen: counter()
+      })
+
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'bogus', path: wav, options: {} })
+      ).rejects.toThrow('invalid toolbox task')
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'convert', path: join(dir, 'missing.wav') })
+      ).rejects.toThrow('invalid path')
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'convert', path: txt, options: { targetFormat: 'mp3' } })
+      ).rejects.toThrow('unsupported file type')
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'convert', path: wav, options: {} })
+      ).rejects.toThrow('invalid target format')
+      await expect(
+        ipc.invoke(IPC.toolboxRun, {
+          task: 'extract',
+          path: wav,
+          options: { targetFormat: 'aiff' }
+        })
+      ).rejects.toThrow('invalid target format')
+
+      const badRanges: Array<Record<string, unknown>> = [
+        { startSec: -1, endSec: 2 },
+        { startSec: 3, endSec: 3 },
+        { startSec: 4, endSec: 2 },
+        { startSec: 0, endSec: 86401 },
+        { startSec: '0', endSec: 2 },
+        { startSec: 0, endSec: Number.NaN },
+        {}
+      ]
+      for (const options of badRanges) {
+        await expect(
+          ipc.invoke(IPC.toolboxRun, { task: 'trim', path: wav, options })
+        ).rejects.toThrow('invalid trim range')
+      }
+      expect(svc.run).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('合法任务立即返回 taskId，进度/完成经 toolbox:progress 广播（done 携带 outputPath）', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-toolbox-'))
+    try {
+      const wav = join(dir, 'a.wav')
+      await writeFile(wav, '')
+      const ipc = fakeIpc()
+      const svc = fakeToolbox()
+      const events: Array<{ channel: string; payload: unknown }> = []
+      bindToolbox(ipc, {
+        service: svc as unknown as ToolboxService,
+        broadcast: (channel, payload) => events.push({ channel, payload }),
+        shell: { showItemInFolder: vi.fn() },
+        taskIdGen: counter()
+      })
+
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'convert', path: wav, options: { targetFormat: 'mp3' } })
+      ).resolves.toEqual({ taskId: 'task-1' })
+      expect(svc.run).toHaveBeenCalledWith(
+        { task: 'convert', path: wav, options: { targetFormat: 'mp3' } },
+        expect.any(Object)
+      )
+      expect(events[0]).toEqual({
+        channel: IPC.toolboxProgress,
+        payload: { taskId: 'task-1', progress: 0.5 }
+      })
+
+      // 在途守卫：同一时刻只允许一个任务
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'loudnorm', path: wav, options: {} })
+      ).rejects.toThrow('toolbox task already running')
+      expect(svc.run).toHaveBeenCalledTimes(1)
+
+      svc.resolveRun('D:/media/aurora-toolbox/a.mp3')
+      await flush()
+      expect(events.at(-1)).toEqual({
+        channel: IPC.toolboxProgress,
+        payload: {
+          taskId: 'task-1',
+          progress: 1,
+          done: true,
+          outputPath: 'D:/media/aurora-toolbox/a.mp3'
+        }
+      })
+
+      // settle 后可再次发起（loudnorm 无参数）
+      await expect(
+        ipc.invoke(IPC.toolboxRun, { task: 'loudnorm', path: wav, options: {} })
+      ).resolves.toEqual({ taskId: 'task-2' })
+      expect(svc.run).toHaveBeenLastCalledWith(
+        { task: 'loudnorm', path: wav, options: {} },
+        expect.any(Object)
+      )
+      svc.resolveRun('D:/media/aurora-toolbox/a.loudnorm.wav')
+      await flush()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('任务失败广播 done+error（不抛回 invoke）', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-toolbox-'))
+    try {
+      const wav = join(dir, 'a.wav')
+      await writeFile(wav, '')
+      const ipc = fakeIpc()
+      const svc = fakeToolbox()
+      const events: Array<{ channel: string; payload: unknown }> = []
+      bindToolbox(ipc, {
+        service: svc as unknown as ToolboxService,
+        broadcast: (channel, payload) => events.push({ channel, payload }),
+        shell: { showItemInFolder: vi.fn() },
+        taskIdGen: counter()
+      })
+
+      await ipc.invoke(IPC.toolboxRun, {
+        task: 'trim',
+        path: wav,
+        options: { startSec: 0, endSec: 1 }
+      })
+      svc.rejectRun(new Error('ffmpeg failed (1): boom'))
+      await flush()
+      expect(events.at(-1)).toEqual({
+        channel: IPC.toolboxProgress,
+        payload: {
+          taskId: 'task-1',
+          progress: 0,
+          done: true,
+          error: 'ffmpeg failed (1): boom'
+        }
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('toolbox:reveal 校验路径存在后 shell.showItemInFolder；不存在/非法拒绝', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-toolbox-'))
+    try {
+      const out = join(dir, 'a.mp3')
+      await writeFile(out, '')
+      const ipc = fakeIpc()
+      const shell = { showItemInFolder: vi.fn() }
+      bindToolbox(ipc, {
+        service: fakeToolbox() as unknown as ToolboxService,
+        broadcast: () => undefined,
+        shell
+      })
+
+      await expect(ipc.invoke(IPC.toolboxReveal, out)).resolves.toBeUndefined()
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(out)
+      await expect(
+        ipc.invoke(IPC.toolboxReveal, join(dir, 'missing.mp3'))
+      ).rejects.toThrow('invalid path')
+      await expect(ipc.invoke(IPC.toolboxReveal, 42)).rejects.toThrow('invalid path')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
