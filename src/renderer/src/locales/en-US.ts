@@ -207,6 +207,13 @@ const enUS = {
       transcriptMissing: 'Transcript missing — cannot open',
       errorDismiss: 'Dismiss'
     },
+    calendar: {
+      title: 'Study Calendar',
+      points: 'Points',
+      recognitions: 'Transcriptions',
+      practices: 'Practices',
+      dayEmpty: 'Nothing recorded on this day yet — transcribe or practice something.'
+    },
     settings: {
       title: 'Settings',
       appearance: 'Appearance',

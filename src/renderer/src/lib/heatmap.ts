@@ -12,7 +12,8 @@ export function getLevel(count: number): 0 | 1 | 2 | 3 | 4 {
   return 0
 }
 
-function toIsoDate(d: Date): string {
+/** 本地日 key `YYYY-MM-DD`（日历页/热力图共用的日期格式化单点） */
+export function toDateKey(d: Date): string {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
@@ -35,7 +36,7 @@ export function buildHeatmapWeeks(
     for (let d = 0; d < 7; d++) {
       const day = new Date(endMonday)
       day.setDate(endMonday.getDate() - w * 7 + d)
-      const date = toIsoDate(day)
+      const date = toDateKey(day)
       const count = counts[date] ?? 0
       week.push({ date, count, level: getLevel(count) })
     }

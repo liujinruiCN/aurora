@@ -206,6 +206,13 @@ const zhCN = {
       transcriptMissing: '转写正文缺失，无法进入',
       errorDismiss: '关闭提示'
     },
+    calendar: {
+      title: '学习日历',
+      points: '积分',
+      recognitions: '识别',
+      practices: '练习',
+      dayEmpty: '这一天还没有记录，去识别或练习一段吧。'
+    },
     settings: {
       title: '设置',
       appearance: '外观',

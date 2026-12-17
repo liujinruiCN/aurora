@@ -28,7 +28,7 @@ export const moduleRegistry: ModuleEntry[] = [
   },
   {
     manifest: { id: 'calendar', order: 4, route: '/calendar', icon: 'calendar-dots', titleKey: 'nav.calendar', descriptionKey: 'dashboard.cardCalendar' },
-    Page: placeholder
+    Page: lazy(async () => import('./calendar/page'))
   },
   {
     manifest: { id: 'toolbox', order: 5, route: '/toolbox', icon: 'toolbox', titleKey: 'nav.toolbox', descriptionKey: 'dashboard.cardToolbox' },
