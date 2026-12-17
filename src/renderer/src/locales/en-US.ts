@@ -155,6 +155,7 @@ const enUS = {
       sendToTeleprompter: 'Send to teleprompter',
       ttsThenPractice: 'Synthesize with TTS to practice',
       openOnly: 'Open teleprompter only',
+      mediaUnavailable: 'Media unavailable — opening the transcript only',
       editSegment: 'Edit',
       applyEdit: 'Apply',
       cancelEdit: 'Cancel',

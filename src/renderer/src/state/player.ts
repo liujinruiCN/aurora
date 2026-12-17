@@ -35,8 +35,11 @@ export interface PlayerState {
   /** 练习完成闪示：练习上报完成（≥80%）后置 true，页面展示 3s 内联徽标后清除。 */
   practiceFlash: boolean
 
-  /** 打开媒体：probe → peaks → createClock → 触发 load（不阻塞等待元数据） */
-  openFile(path: string): Promise<void>
+  /**
+   * 打开媒体：probe → peaks → createClock → 触发 load（不阻塞等待元数据）。
+   * 返回 true = info/peaks/clock 已建立；失败（或已被更新的 open 取代）返回 false，错误写入 error。
+   */
+  openFile(path: string): Promise<boolean>
   /** 导入转写：接受 TranscriptDoc，或按 .srt/.vtt/.json 后缀嗅探并解析文件路径；返回是否成功装载 */
   openTranscript(input: string | TranscriptDoc): Promise<boolean>
   toggle(): Promise<void>
@@ -57,6 +60,11 @@ export interface PlayerState {
   /** 写入/清除错误条文案（拖放无效路径等 UI 级错误） */
   setError(message: string | null): void
   clearError(): void
+  /**
+   * 清空媒体态（释放 clock/订阅，复位播放与加载标志，清 media/info/peaks/engineNote/error）；
+   * doc/正文保留——「仅打开提词器」与文本路径换媒后仍可无媒体练习。
+   */
+  clearMedia(): void
   dispose(): void
 }
 
@@ -115,9 +123,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       try {
         const info = await window.aurora.media.probe(path)
-        if (generation !== openGeneration) return
+        if (generation !== openGeneration) return false
         const peaksResult = await window.aurora.media.peaks(path)
-        if (generation !== openGeneration) return
+        if (generation !== openGeneration) return false
 
         const audioEl = document.createElement('audio')
         const clock = createClock({
@@ -155,9 +163,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
             if (generation !== openGeneration || get().clock !== clock) return
             set({ error: errorMessage(err), loading: false })
           })
+        return true
       } catch (err) {
-        if (generation !== openGeneration) return
+        if (generation !== openGeneration) return false
         set({ error: errorMessage(err), loading: false })
+        return false
       }
     },
 
@@ -264,6 +274,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     clearError() {
       set({ error: null })
+    },
+
+    clearMedia() {
+      // 与 dispose 同规则失效在途 open；clock 订阅先解绑再 dispose，避免回调触碰已清状态
+      openGeneration += 1
+      detachClock?.()
+      detachClock = null
+      get().clock?.dispose()
+      set({
+        media: null,
+        info: null,
+        peaks: [],
+        clock: null,
+        playing: false,
+        loading: false,
+        engineNote: null,
+        error: null
+      })
     },
 
     dispose() {

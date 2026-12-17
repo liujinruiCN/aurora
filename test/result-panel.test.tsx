@@ -67,6 +67,20 @@ function makeTextDoc(): TranscriptDoc {
   }
 }
 
+/** 空白正文（joinedText 去空白后为空）：TTS 按钮应整体隐藏 */
+function makeEmptyTextDoc(): TranscriptDoc {
+  return { version: 1, segments: [{ text: '   ', start: 0, end: 0, words: [] }] }
+}
+
+/** 手动控制的 promise（媒体失败提示需在跳转前断言） */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
 const material = { id: 'mat-1', category: 'other' as const, title: 'sine', activeRecordId: 'rec-1' }
 
 /** ResultPanel 消费的 Aurora API 子集（编辑写库 / 定位输出 / TTS 合成） */
@@ -136,18 +150,24 @@ function setResult(
   })
 }
 
-/** player store 动作替换为记录调用顺序的假实现 */
-function stubPlayer() {
+/** player store 动作替换为记录调用顺序的假实现（openFileOk 控制媒体装载成败；openTranscriptImpl 可挂起） */
+function stubPlayer(
+  over: { openFileOk?: boolean; openTranscriptImpl?: () => Promise<boolean> } = {}
+) {
   const calls: string[] = []
-  const openFile = vi.fn(async (path: string) => {
+  const openFile = vi.fn(async (path: string): Promise<boolean> => {
     calls.push(`openFile:${path}`)
+    return over.openFileOk ?? true
   })
-  const openTranscript = vi.fn(async (_input: string | TranscriptDoc) => {
+  const openTranscript = vi.fn((_input: string | TranscriptDoc): Promise<boolean> => {
     calls.push('openTranscript')
-    return true
+    return over.openTranscriptImpl !== undefined ? over.openTranscriptImpl() : Promise.resolve(true)
   })
-  usePlayerStore.setState({ openFile, openTranscript })
-  return { calls, openFile, openTranscript }
+  const clearMedia = vi.fn((): void => {
+    calls.push('clearMedia')
+  })
+  usePlayerStore.setState({ openFile, openTranscript, clearMedia })
+  return { calls, openFile, openTranscript, clearMedia }
 }
 
 function renderPanel(): void {
@@ -293,10 +313,31 @@ describe('ResultPanel 段落编辑', () => {
     expect(screen.queryByTestId('segment-edit-form')).not.toBeInTheDocument()
     expect(aurora.library.updateTranscript).not.toHaveBeenCalled()
   })
+
+  it('起止输入为负值：两个字段都钳制为 0', async () => {
+    const aurora = stubAurora()
+    setResult()
+    renderPanel()
+
+    fireEvent.click(screen.getAllByTestId('segment-edit')[0]!)
+    fireEvent.change(screen.getByTestId('segment-edit-start'), { target: { value: '-3' } })
+    fireEvent.change(screen.getByTestId('segment-edit-end'), { target: { value: '-1' } })
+    fireEvent.click(screen.getByTestId('segment-edit-apply'))
+
+    await waitFor(() => expect(aurora.library.updateTranscript).toHaveBeenCalledTimes(1))
+    const [, nextDoc] = aurora.library.updateTranscript.mock.calls[0] as unknown as [
+      string,
+      TranscriptDoc
+    ]
+    const edited = nextDoc.segments[0]!
+    // 未钳制时会是 start=-3 / end=-1；钳制后同步为 0 / 0
+    expect(edited.start).toBe(0)
+    expect(edited.end).toBe(0)
+  })
 })
 
 describe('ResultPanel 送入提词器', () => {
-  it('媒体源：openFile(sourcePath) → openTranscript(doc) → navigate（顺序）', async () => {
+  it('媒体源（audio）：openFile(sourcePath) → openTranscript(doc) → navigate（顺序）', async () => {
     const { calls, openFile, openTranscript } = stubPlayer()
     const doc = makeDoc()
     setResult({ doc })
@@ -308,19 +349,37 @@ describe('ResultPanel 送入提词器', () => {
     expect(calls).toEqual(['openFile:D:/media/sine.wav', 'openTranscript'])
     expect(openFile).toHaveBeenCalledWith('D:/media/sine.wav')
     expect(openTranscript).toHaveBeenCalledWith(doc)
+    expect(screen.queryByTestId('media-notice')).not.toBeInTheDocument()
   })
 
-  it('TTS 源（doc 有 words）：不打开媒体，只 openTranscript + 跳转', async () => {
+  it('媒体源装载失败：面板内联提示「媒体不可用，仅打开文稿」，仍装载文稿并跳转', async () => {
+    const pending = deferred<boolean>()
+    const { calls } = stubPlayer({ openFileOk: false, openTranscriptImpl: () => pending.promise })
+    setResult({ doc: makeDoc() })
+    renderPanel()
+
+    fireEvent.click(screen.getByTestId('send-to-teleprompter'))
+    // openTranscript 挂起：跳转前断言提示可见（非阻塞，且不落 recognize error）
+    await waitFor(() =>
+      expect(screen.getByTestId('media-notice')).toHaveTextContent('媒体不可用，仅打开文稿')
+    )
+    expect(useRecognizeStore.getState().error).toBeNull()
+    pending.resolve(true)
+    await waitFor(() => expect(screen.getByTestId('tp-route')).toBeInTheDocument())
+    expect(calls).toEqual(['openFile:D:/media/sine.wav', 'openTranscript'])
+  })
+
+  it('tts 源（doc 有 words）：openFile(合成 wav) 装载真实练习音频 → openTranscript → 跳转', async () => {
     const { calls } = stubPlayer()
     setResult({ record: { ...record, sourceType: 'tts', sourcePath: 'D:/cache/tts/old.wav' } })
     renderPanel()
 
     fireEvent.click(screen.getByTestId('send-to-teleprompter'))
     await waitFor(() => expect(screen.getByTestId('tp-route')).toBeInTheDocument())
-    expect(calls).toEqual(['openTranscript'])
+    expect(calls).toEqual(['openFile:D:/cache/tts/old.wav', 'openTranscript'])
   })
 
-  it('text 源（words 为空）：隐藏送入按钮，显示 TTS 合成后练习 → 合成后 openFile(wav)+openTranscript(doc)+跳转', async () => {
+  it('text 源（words 为空、文本非空）：隐藏送入按钮，显示 TTS 合成后练习 → 合成后 openFile(wav)+openTranscript(doc)+跳转', async () => {
     const aurora = stubAurora()
     const { calls } = stubPlayer()
     setResult({ record: { ...record, sourceType: 'text', language: 'en' }, doc: makeTextDoc() })
@@ -338,14 +397,33 @@ describe('ResultPanel 送入提词器', () => {
     expect(calls).toEqual(['openFile:D:/cache/tts/out.wav', 'openTranscript'])
   })
 
-  it('「仅打开提词器」：只 openTranscript + 跳转（不打开媒体）', async () => {
+  it('text 源空白正文：TTS 按钮整体隐藏（只剩仅打开提词器）', () => {
+    stubPlayer()
+    setResult({ record: { ...record, sourceType: 'text' }, doc: makeEmptyTextDoc() })
+    renderPanel()
+
+    expect(screen.queryByTestId('send-to-teleprompter')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tts-practice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('open-only')).toBeInTheDocument()
+  })
+
+  it('audio 源无词正文：TTS 按钮同样隐藏（wantsMedia 不走合成）', () => {
+    stubPlayer()
+    setResult({ doc: makeEmptyTextDoc() })
+    renderPanel()
+
+    expect(screen.queryByTestId('tts-practice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('open-only')).toBeInTheDocument()
+  })
+
+  it('「仅打开提词器」：先 clearMedia 再 openTranscript + 跳转', async () => {
     const { calls } = stubPlayer()
     setResult()
     renderPanel()
 
     fireEvent.click(screen.getByTestId('open-only'))
     await waitFor(() => expect(screen.getByTestId('tp-route')).toBeInTheDocument())
-    expect(calls).toEqual(['openTranscript'])
+    expect(calls).toEqual(['clearMedia', 'openTranscript'])
   })
 })
 

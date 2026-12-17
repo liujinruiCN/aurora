@@ -154,6 +154,7 @@ const zhCN = {
       sendToTeleprompter: '送入提词器播放',
       ttsThenPractice: 'TTS 合成后练习',
       openOnly: '仅打开提词器',
+      mediaUnavailable: '媒体不可用，仅打开文稿',
       editSegment: '编辑',
       applyEdit: '应用',
       cancelEdit: '取消',

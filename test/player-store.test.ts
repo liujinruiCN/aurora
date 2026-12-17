@@ -42,7 +42,8 @@ describe('usePlayerStore.openFile', () => {
 
   it('openFile 装载 info/peaks 并创建 clock', async () => {
     const { usePlayerStore } = await import('../src/renderer/src/state/player')
-    await usePlayerStore.getState().openFile('C:/x/a.mp3')
+    const ok = await usePlayerStore.getState().openFile('C:/x/a.mp3')
+    expect(ok).toBe(true)
     const s = usePlayerStore.getState()
     expect(s.info?.durationMs).toBe(2000)
     expect(s.peaks).toHaveLength(3)
@@ -53,7 +54,8 @@ describe('usePlayerStore.openFile', () => {
   it('openFile 错误进入 error 状态', async () => {
     const { usePlayerStore } = await import('../src/renderer/src/state/player')
     ;(window.aurora.media.probe as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('boom'))
-    await usePlayerStore.getState().openFile('C:/x/bad.mp3')
+    const ok = await usePlayerStore.getState().openFile('C:/x/bad.mp3')
+    expect(ok).toBe(false)
     expect(usePlayerStore.getState().error).toContain('boom')
     expect(usePlayerStore.getState().loading).toBe(false)
   })
@@ -94,6 +96,49 @@ describe('usePlayerStore.openFile', () => {
     expect(s.info?.path).toBe('C:/x/b.mp3')
     expect(s.media?.path).toBe('C:/x/b.mp3')
     expect(s.error).toBeNull()
+  })
+})
+
+describe('usePlayerStore.clearMedia', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    const info = { path: 'C:/x/a.mp3', durationMs: 2000, hasAudio: true, hasVideo: false, audioCodec: 'mp3', container: 'mp3', sampleRate: 44100, bitDepth: null, engineHint: 'media' }
+    ;(globalThis as Record<string, unknown>)['window'] = {
+      aurora: {
+        media: {
+          probe: vi.fn(async () => info),
+          peaks: vi.fn(async () => ({ peaks: [0.1, 0.5, 1], durationMs: 2000 })),
+          decodePcm: vi.fn()
+        },
+        app: { onOpenFile: vi.fn(() => () => {}) }
+      },
+      matchMedia: vi.fn(() => ({ matches: true, addEventListener: vi.fn() })),
+      AudioContext: class { sampleRate = 48000; resume = async () => {}; createBuffer = () => ({}) as never; createBufferSource = () => ({}) as never; currentTime = 0; destination = {} as never; close = async () => {} }
+    }
+  })
+
+  it('装载媒体后 clearMedia：media/info/peaks/clock 清空，doc 保留', async () => {
+    const { usePlayerStore } = await import('../src/renderer/src/state/player')
+    const stem = {
+      version: 1 as const,
+      segments: [{ text: 'hello world', start: 0, end: 2, words: [] }]
+    }
+    await usePlayerStore.getState().openTranscript(stem)
+    const ok = await usePlayerStore.getState().openFile('C:/x/a.mp3')
+    expect(ok).toBe(true)
+    expect(usePlayerStore.getState().media).not.toBeNull()
+
+    usePlayerStore.getState().clearMedia()
+
+    const s = usePlayerStore.getState()
+    expect(s.media).toBeNull()
+    expect(s.info).toBeNull()
+    expect(s.peaks).toEqual([])
+    expect(s.clock).toBeNull()
+    expect(s.engineNote).toBeNull()
+    expect(s.error).toBeNull()
+    // 文稿不受影响（仅打开提词器/文本路径继续无媒体练习）
+    expect(s.doc?.segments[0]?.text).toBe('hello world')
   })
 })
 

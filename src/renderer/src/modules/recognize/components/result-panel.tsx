@@ -21,12 +21,12 @@ const CJK_TAIL_RE = /[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uff00-\uffef]$/
 
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-/** 时间输入解析：空串/非有限数返回 null（调用方回退原值，绝不把空输入当 0）。 */
+/** 时间输入解析：空串/非有限数返回 null（调用方回退原值，绝不把空输入当 0）；负值钳制为 0。 */
 function parseSec(raw: string): number | null {
   const text = raw.trim()
   if (text === '') return null
   const value = Number(text)
-  return Number.isFinite(value) ? value : null
+  return Number.isFinite(value) ? Math.max(value, 0) : null
 }
 
 /**
@@ -137,10 +137,12 @@ function MetaRow({
  * 右列元信息（引擎/语言/时长/词数/指纹短码/材料状态）+ 输出文件列表（定位到文件夹）
  * + 底部「送入提词器播放」/「TTS 合成后练习」/「仅打开提词器」。
  *
- * 送入规则（控制器裁定）：
- * - 媒体源（audio/video）：openFile(record.sourcePath)（容错）→ openTranscript(doc) → 跳转；
- * - tts 源（正文已含词）或任意有词正文：openTranscript(doc) → 跳转（无媒体也可练）；
- * - text/ocr 源（words 为空）：主按钮换成「TTS 合成后练习」→ synthesize → openFile(wav) → openTranscript → 跳转。
+ * 送入规则（控制器裁定 Q21，按 sourceType 路由）：
+ * - mediaSource（audio/video）或 tts（合成 wav 是真实练习音频，wantsMedia）：
+ *   openFile(record.sourcePath)（best-effort，失败内联提示「媒体不可用，仅打开文稿」）→ openTranscript(doc) → 跳转；
+ * - text/ocr 无词正文且文本非空：主按钮让位给「TTS 合成后练习」（synthesize → openFile(wav) → openTranscript → 跳转）；
+ * - 其余（text/ocr 有词）：clearMedia() 清掉上一条记录残留的媒体 → openTranscript(doc) → 跳转；
+ * - 「仅打开提词器」：始终 clearMedia() → openTranscript(doc) → 跳转。
  */
 export function ResultPanel(): React.JSX.Element | null {
   const { t } = useTranslation()
@@ -151,10 +153,19 @@ export function ResultPanel(): React.JSX.Element | null {
   const [editing, setEditing] = useState<EditDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [busy, setBusy] = useState(false)
+  /** 媒体装载失败的内联提示（不阻塞文稿装载/跳转）：如「媒体不可用，仅打开文稿」。 */
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null)
 
   if (result === null) return null
   const { record, isNewMaterial, outputs, doc } = result
   const docHasWords = doc !== null && doc.segments.some((segment) => segment.words.length > 0)
+  const joinedText =
+    doc === null ? '' : doc.segments.map((segment) => segment.text).join('\n').trim()
+  const mediaSource = record.sourceType === 'audio' || record.sourceType === 'video'
+  /** 送入时是否装载真实媒体：audio/video 原文件，或 tts 合成 wav（Q21 澄清：练习音频真实存在） */
+  const wantsMedia = mediaSource || record.sourceType === 'tts'
+  /** 无媒体 + 无词 + 文本非空：主按钮让位给「TTS 合成后练习」（文本为空时整体隐藏） */
+  const showTtsPractice = !wantsMedia && joinedText !== '' && !docHasWords
 
   const startEdit = (index: number, segment: TranscriptSegment): void => {
     setEditing({
@@ -197,21 +208,47 @@ export function ResultPanel(): React.JSX.Element | null {
     if (ok) navigate('/teleprompter')
   }
 
-  /** 媒体类源先装载媒体（openFile 内部容错，失败落 player error 不阻塞文稿）；文本类只装文稿 */
-  const openMediaIfNeeded = async (): Promise<void> => {
-    if (record.sourceType !== 'audio' && record.sourceType !== 'video') return
+  /** 装载练习媒体（best-effort）：失败仅置内联提示，不阻塞文稿装载与跳转。 */
+  const tryOpenMedia = async (path: string): Promise<void> => {
+    const ok = await usePlayerStore.getState().openFile(path)
+    if (!ok) setMediaNotice(t('recognize.mediaUnavailable'))
+  }
+
+  const ttsThenPractice = async (): Promise<void> => {
+    if (doc === null) return
+    setBusy(true)
+    setMediaNotice(null)
     try {
-      await usePlayerStore.getState().openFile(record.sourcePath)
+      const synthesized = await window.aurora.tts.synthesize({
+        text: doc.segments.map((segment) => segment.text).join('\n'),
+        language: ttsLanguageOf(record.language),
+        titleHint: record.title
+      })
+      await tryOpenMedia(synthesized.record.sourcePath)
+      await openTranscriptAndNavigate(synthesized.doc)
     } catch (err) {
-      console.error('open media failed', err)
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
     }
   }
 
-  const sendToTeleprompter = async (): Promise<void> => {
+  /** 主「送入提词器」按 sourceType 路由（Q21）：媒体先装载，文本无词走 TTS，其余清媒体后仅装文稿 */
+  const handleSendToTeleprompter = async (): Promise<void> => {
     if (doc === null) return
     setBusy(true)
+    setMediaNotice(null)
     try {
-      await openMediaIfNeeded()
+      if (wantsMedia) {
+        await tryOpenMedia(record.sourcePath)
+        await openTranscriptAndNavigate(doc)
+        return
+      }
+      if (joinedText !== '' && !docHasWords) {
+        await ttsThenPractice()
+        return
+      }
+      usePlayerStore.getState().clearMedia()
       await openTranscriptAndNavigate(doc)
     } finally {
       setBusy(false)
@@ -221,30 +258,11 @@ export function ResultPanel(): React.JSX.Element | null {
   const openOnly = async (): Promise<void> => {
     if (doc === null) return
     setBusy(true)
+    setMediaNotice(null)
     try {
+      // 仅文稿：先清掉可能残留的媒体（上一条记录的音频/时钟）
+      usePlayerStore.getState().clearMedia()
       await openTranscriptAndNavigate(doc)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const ttsThenPractice = async (): Promise<void> => {
-    if (doc === null) return
-    setBusy(true)
-    try {
-      const synthesized = await window.aurora.tts.synthesize({
-        text: doc.segments.map((segment) => segment.text).join('\n'),
-        language: ttsLanguageOf(record.language),
-        titleHint: record.title
-      })
-      try {
-        await usePlayerStore.getState().openFile(synthesized.record.sourcePath)
-      } catch (err) {
-        console.error('open synthesized media failed', err)
-      }
-      await openTranscriptAndNavigate(synthesized.doc)
-    } catch (err) {
-      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -439,19 +457,24 @@ export function ResultPanel(): React.JSX.Element | null {
         </div>
 
         <div className="mt-auto flex flex-col gap-2 border-t border-line pt-3">
+          {mediaNotice !== null && (
+            <p data-testid="media-notice" role="status" className="text-[11px] text-warning">
+              {mediaNotice}
+            </p>
+          )}
           {doc !== null && docHasWords && (
             <Button
               data-testid="send-to-teleprompter"
               variant="primary"
               size="md"
               disabled={busy}
-              onClick={() => void sendToTeleprompter()}
+              onClick={() => void handleSendToTeleprompter()}
             >
               <Play size={15} />
               {t('recognize.sendToTeleprompter')}
             </Button>
           )}
-          {doc !== null && !docHasWords && (
+          {doc !== null && showTtsPractice && (
             <Button
               data-testid="tts-practice"
               variant="primary"
