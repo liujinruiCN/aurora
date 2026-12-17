@@ -14,8 +14,10 @@ export function TeleprompterStage(): React.JSX.Element {
   const fontSize = usePlayerStore((state) => state.fontSize)
   const clock = usePlayerStore((state) => state.clock)
   const playing = usePlayerStore((state) => state.playing)
+  const wordCount = doc ? doc.segments.reduce((n, s) => n + s.words.length, 0) : 0
 
-  if (!doc) {
+  // 无文档或无词级时间（如 SRT/VTT 导入未内插）时都给出导入提示，避免舞台静默空白。
+  if (!doc || wordCount === 0) {
     return (
       <div className="flex h-full w-full items-center justify-center p-6">
         <p data-testid="tp-stage-hint" className="text-sm text-secondary">

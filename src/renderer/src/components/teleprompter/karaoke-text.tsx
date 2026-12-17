@@ -22,10 +22,10 @@ const CLASS_ACTIVE = 'karaoke-active'
 const CLASS_FUTURE = 'text-faint'
 
 /**
- * 词尾为 CJK（含中日韩标点/全角符号）时不追加空格，避免中文词间出现空隙；
+ * 词尾为 CJK（含假名/中日韩标点/全角符号）时不追加空格，避免中文、日文词间出现空隙；
  * 其余西文词以单个普通空格 span 分隔。词尾检测即可覆盖「词内无空格」的常见转写输出。
  */
-const CJK_TAIL_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]$/
+const CJK_TAIL_RE = /[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uff00-\uffef]$/
 
 /** 进度写入活动 span 的 CSS 变量 `--p`（自定义属性需绕过 CSSProperties 类型）。 */
 function progressStyle(progress: number): CSSProperties {
@@ -144,6 +144,7 @@ export function KaraokeText({
         <p key={segIndex} className="mb-4 last:mb-0" data-testid="karaoke-segment">
           {wordIndices.map((wordIndex) => {
             const word = flat.words[wordIndex]!
+            const text = word.text.trim()
             const isActive = wordIndex === active.wordIndex
             return (
               <Fragment key={wordIndex}>
@@ -153,9 +154,9 @@ export function KaraokeText({
                   className={wordClass(wordIndex, active.wordIndex)}
                   style={isActive ? progressStyle(active.wordProgress) : undefined}
                 >
-                  {word.text}
+                  {text}
                 </span>
-                {!CJK_TAIL_RE.test(word.text) && <span aria-hidden="true"> </span>}
+                {!CJK_TAIL_RE.test(text) && <span aria-hidden="true"> </span>}
               </Fragment>
             )
           })}

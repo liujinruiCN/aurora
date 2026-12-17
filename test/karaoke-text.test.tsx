@@ -19,4 +19,13 @@ describe('KaraokeText', () => {
     expect(spans[0]!.className).toContain('text-secondary')
     expect(spans[1]!.className).toContain('karaoke-active')
   })
+
+  it('日语假名之间不插入空格', () => {
+    const jpDoc: TranscriptDoc = {
+      version: 1,
+      segments: [{ text: 'これはテスト', start: 0, end: 2, words: [ { text: 'これは', start: 0, end: 1 }, { text: 'テスト', start: 1, end: 2 } ] }]
+    }
+    const { container } = render(<KaraokeText doc={jpDoc} offsetMs={0} getPosition={() => 0} fontSize={32} />)
+    expect(container.textContent).toBe('これはテスト')
+  })
 })
