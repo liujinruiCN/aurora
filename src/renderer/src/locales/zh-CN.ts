@@ -43,6 +43,14 @@ const zhCN = {
       cardCalendar: '活跃热力与积分趋势',
       cardToolbox: '转码 / 提取音轨 / 裁剪'
     },
+    player: {
+      play: '播放',
+      pause: '暂停',
+      back5: '后退5秒',
+      forward5: '前进5秒',
+      speed: '倍速',
+      volume: '音量'
+    },
     settings: {
       title: '设置',
       appearance: '外观',

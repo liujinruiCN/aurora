@@ -43,6 +43,14 @@ const enUS = {
       cardCalendar: 'Activity heatmap and points trend',
       cardToolbox: 'Convert / extract audio / trim'
     },
+    player: {
+      play: 'Play',
+      pause: 'Pause',
+      back5: 'Back 5 seconds',
+      forward5: 'Forward 5 seconds',
+      speed: 'Playback speed',
+      volume: 'Volume'
+    },
     settings: {
       title: 'Settings',
       appearance: 'Appearance',
