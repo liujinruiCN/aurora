@@ -3,6 +3,7 @@ import type { PracticeRecord, PracticeReportInput } from './practice'
 import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognition'
 import type { AppSettings, DeepPartial } from './settings'
 import type { RecordEntry } from './library'
+import type { ModelStatus } from './models'
 import type { TranscriptDoc } from './transcript'
 import type { TtsSynthesizeInput, TtsSynthesizeResult } from './tts'
 
@@ -25,7 +26,8 @@ export const IPC = {
   /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
   recognitionEvent: 'recognition:event',
   libraryUpdateTranscript: 'library:updateTranscript',
-  ttsSynthesize: 'tts:synthesize'
+  ttsSynthesize: 'tts:synthesize',
+  modelsList: 'models:list'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -37,7 +39,7 @@ export interface AppInfo {
   isDev: boolean
 }
 
-export type DialogKind = 'media' | 'transcript'
+export type DialogKind = 'media' | 'transcript' | 'any'
 
 export interface SaveDialogPayload {
   /** 建议文件名（含扩展名，作为对话框 defaultPath） */
@@ -104,5 +106,9 @@ export interface AuroraApi {
      * 入参为 unknown：node tsconfig 无 DOM lib，渲染进程侧传 File。
      */
     getPathForFile(file: unknown): string
+  }
+  models: {
+    /** 模型资产状态列表（present 用于识别页引擎可用性提示；下载/导入为设置页能力） */
+    list(): Promise<ModelStatus[]>
   }
 }

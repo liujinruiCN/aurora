@@ -77,6 +77,9 @@ const api: AuroraApi = {
     // File 跨 contextBridge 以代理 DOM 对象传递；node tsconfig 无 DOM lib，故以 unknown 接收后透传。
     getPathForFile: (file: unknown) =>
       webUtils.getPathForFile(file as Parameters<typeof webUtils.getPathForFile>[0])
+  },
+  models: {
+    list: () => ipcRenderer.invoke(IPC.modelsList)
   }
 }
 

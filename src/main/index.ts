@@ -11,6 +11,7 @@ import {
   bindFiles,
   bindLibraryUpdate,
   bindMedia,
+  bindModels,
   bindPractice,
   bindRecognition,
   bindSettings,
@@ -19,6 +20,7 @@ import {
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createLibraryService } from './services/library'
 import { createMediaService } from './services/media'
+import { createModelManager } from './services/models'
 import { createPracticeService } from './services/practice'
 import { createOcrProvider } from './services/providers/ocr'
 import { createTextProvider } from './services/providers/text'
@@ -107,6 +109,8 @@ if (!app.requestSingleInstanceLock()) {
       : join(app.getAppPath(), 'resources', 'models')
     const library = createLibraryService(join(auroraDir, 'library'))
     bindLibraryUpdate(ipcMain, library)
+    // 模型资产 list（T7 识别页引擎可用性提示；下载/导入留待设置页）
+    bindModels(ipcMain, createModelManager(modelsDir))
     const recognition = createRecognitionService({
       providers: {
         'whisper-base': createWhisperProvider({

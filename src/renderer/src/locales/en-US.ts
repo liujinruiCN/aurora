@@ -87,6 +87,66 @@ const enUS = {
         cancelEdit: 'Cancel'
       }
     },
+    recognize: {
+      title: 'ASR Studio',
+      dropHint: 'Drop an audio, video, image or text file here, or click to pick one',
+      formatsLine:
+        'Audio (mp3 wav flac ape m4a…) · Video (mp4 mkv mov webm…) · Images (png jpg webp…) · Text (txt md json srt vtt)',
+      chooseFile: 'Choose file',
+      fileClear: 'Remove file',
+      dropError: 'Could not read the dropped file path - use "Choose file" instead',
+      enginesLoading: 'Loading engines…',
+      unavailable: 'unavailable',
+      modelHint:
+        'Engine model is not ready — download or import it under Settings → Models (settings is a placeholder for now).',
+      modelHintAction: 'Open settings',
+      start: 'Start recognition',
+      cancel: 'Cancel',
+      errorDismiss: 'Dismiss',
+      options: {
+        engine: 'Engine',
+        language: 'Language',
+        backend: 'Backend',
+        outputs: 'Output formats',
+        allFormats: 'All',
+        swDiarize: 'Speaker diarization',
+        diarizeHint: 'Requires quality engine (later plan)',
+        swTimestamps: 'Timestamps',
+        swUncertain: 'Mark uncertain content',
+        swPunct: 'Restore punctuation',
+        swNormalize: 'Text normalization'
+      },
+      backend: {
+        auto: 'Auto',
+        text: 'Transcript text',
+        stt: 'STT / ASR',
+        ocr: 'OCR'
+      },
+      lang: {
+        auto: 'Auto',
+        zh: '中文',
+        en: 'English',
+        ja: '日本語',
+        ko: '한국어',
+        fr: 'Français',
+        de: 'Deutsch',
+        es: 'Español',
+        ru: 'Русский'
+      },
+      phase: {
+        preprocess: 'Preprocessing',
+        recognize: 'Recognizing',
+        post: 'Post-processing',
+        write: 'Writing outputs',
+        done: 'Done',
+        error: 'Failed'
+      },
+      toast: {
+        done: 'Saved to recognition records',
+        duplicate: 'Same text already exists — this run only logs an activity',
+        canceled: 'Canceled'
+      }
+    },
     settings: {
       title: 'Settings',
       appearance: 'Appearance',

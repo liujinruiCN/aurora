@@ -4,9 +4,9 @@ import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { join } from 'node:path'
+import type { ModelId, ModelKind, ModelStatus } from '@shared/models'
 
-export type ModelId = 'whisper-base' | 'vits-zh' | 'vits-en'
-export type ModelKind = 'whisper' | 'tts'
+export type { ModelId, ModelKind, ModelStatus } from '@shared/models'
 
 /** catalog sha256 为哨兵时，首次成功下载/导入后学习实际 hash 并落盘 .hashes.json */
 export const BOOTSTRAP_SHA256 = 'bootstrap'
@@ -60,16 +60,6 @@ export const MODEL_CATALOG: readonly ModelEntry[] = [
     bytes: 63201425
   }
 ]
-
-export interface ModelStatus {
-  id: ModelId
-  kind: ModelKind
-  fileName: string
-  path: string
-  present: boolean
-  sizeBytes: number | null
-  mtimeMs: number | null
-}
 
 export interface DownloadProgress {
   received: number

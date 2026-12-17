@@ -1,10 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
-import { bindLibraryUpdate, bindMedia, bindRecognition, bindSettings, bindTts } from '../src/main/ipc'
+import {
+  bindDialog,
+  bindLibraryUpdate,
+  bindMedia,
+  bindModels,
+  bindRecognition,
+  bindSettings,
+  bindTts
+} from '../src/main/ipc'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
 import type { TtsService } from '../src/main/services/tts'
 import { IPC } from '../src/shared/ipc'
+import type { ModelStatus } from '../src/shared/models'
 import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -187,6 +196,50 @@ describe('bindRecognition', () => {
     })
     dialog.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
     expect(await ipc.invoke(IPC.recognitionPickOutputDir)).toBeNull()
+  })
+})
+
+describe('bindDialog', () => {
+  it("'any' 枚举音频/视频/图片/文本扩展（Ruling Q18），非法 kind 拒绝", async () => {
+    const ipc = fakeIpc()
+    const seen: Array<{ filters?: Array<{ extensions: string[] }> }> = []
+    const dialog = {
+      showOpenDialog: vi.fn(async (options: { filters?: Array<{ extensions: string[] }> }) => {
+        seen.push(options)
+        return { canceled: false, filePaths: ['D:/media/a.wav'] }
+      })
+    }
+    bindDialog(ipc, dialog)
+
+    expect(await ipc.invoke(IPC.dialogOpen, 'any')).toEqual(['D:/media/a.wav'])
+    const extensions = (seen[0]?.filters ?? []).flatMap((filter) => filter.extensions)
+    for (const ext of ['mp3', 'wav', 'ape', 'mp4', 'mkv', 'png', 'webp', 'txt', 'md', 'srt', 'vtt']) {
+      expect(extensions).toContain(ext)
+    }
+    // '*' 兜底仍在（未知后缀也可手动选择）
+    expect(extensions).toContain('*')
+
+    await expect(ipc.invoke(IPC.dialogOpen, 'bogus')).rejects.toThrow('invalid dialog kind')
+  })
+})
+
+describe('bindModels', () => {
+  it('models:list 直通模型管理器', async () => {
+    const ipc = fakeIpc()
+    const statuses: ModelStatus[] = [
+      {
+        id: 'whisper-base',
+        kind: 'whisper',
+        fileName: 'ggml-base.bin',
+        path: 'D:/models/ggml-base.bin',
+        present: true,
+        sizeBytes: 147951465,
+        mtimeMs: 1
+      }
+    ]
+    const manager = { list: vi.fn(async () => statuses) }
+    bindModels(ipc, manager)
+    expect(await ipc.invoke(IPC.modelsList)).toEqual(statuses)
   })
 })
 

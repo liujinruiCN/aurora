@@ -1,0 +1,239 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
+import { initI18n } from '../src/renderer/src/lib/i18n'
+import {
+  DEFAULT_RECOGNITION_OPTIONS,
+  useRecognizeStore
+} from '../src/renderer/src/state/recognize'
+import RecognizePage from '../src/renderer/src/modules/recognize/page'
+import { Dropzone } from '../src/renderer/src/modules/recognize/components/dropzone'
+import { ParamsPanel } from '../src/renderer/src/modules/recognize/components/params-panel'
+
+/** 识别页消费的 Aurora API 子集（init → engines/models.list/onEvent；dialog 由点击路径用） */
+function stubAurora() {
+  const aurora = {
+    recognition: {
+      start: vi.fn(async () => ({ jobId: 'job-1' })),
+      cancel: vi.fn(async () => undefined),
+      engines: vi.fn(async () => [
+        { id: 'whisper-base', label: 'Whisper base', available: true },
+        { id: 'text', label: 'Text import', available: true },
+        { id: 'ocr', label: 'OCR', available: true }
+      ]),
+      onEvent: vi.fn(() => () => undefined)
+    },
+    models: {
+      list: vi.fn(async () => [
+        {
+          id: 'whisper-base',
+          kind: 'whisper',
+          fileName: 'ggml-base.bin',
+          path: 'D:/models/ggml-base.bin',
+          present: true,
+          sizeBytes: 1,
+          mtimeMs: 1
+        }
+      ])
+    },
+    dialog: { open: vi.fn(async () => []) },
+    file: { getPathForFile: vi.fn(() => '') }
+  }
+  ;(window as unknown as { aurora: unknown }).aurora = aurora
+  return aurora
+}
+
+function resetStore(): void {
+  useRecognizeStore.setState({
+    file: null,
+    options: { ...DEFAULT_RECOGNITION_OPTIONS },
+    engines: [],
+    job: null,
+    result: null,
+    error: null,
+    toast: null
+  })
+}
+
+beforeAll(() => {
+  initI18n('zh-CN')
+})
+
+beforeEach(() => {
+  stubAurora()
+  // jsdom 无 matchMedia：命中「减少动态效果」分支，箭头静态（断言仍以 testid 为准）
+  window.matchMedia = vi.fn().mockReturnValue({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn()
+  }) as unknown as typeof window.matchMedia
+  resetStore()
+})
+
+describe('Dropzone', () => {
+  it('渲染浮动箭头、格式说明行与提示文案', () => {
+    render(<Dropzone />)
+    expect(screen.getByTestId('dropzone-arrow')).toBeInTheDocument()
+    expect(screen.getByText('拖放音频、视频、图片或文本文件到这里，或点击选择')).toBeInTheDocument()
+    expect(screen.getByText(/音频（mp3 wav flac ape m4a…）/)).toBeInTheDocument()
+    expect(screen.getByTestId('recognize-open')).toBeInTheDocument()
+    // 无文件时不显示 chip
+    expect(screen.queryByTestId('file-chip')).not.toBeInTheDocument()
+  })
+
+  it('dragOver 放大态：data-drag-over + 强调描边；drop 后复位', () => {
+    render(<Dropzone />)
+    const card = screen.getByTestId('recognize-dropzone')
+    fireEvent.dragOver(card)
+    expect(card).toHaveAttribute('data-drag-over', 'true')
+    expect(card.className).toContain('border-accent')
+    fireEvent.dragLeave(card)
+    expect(card).toHaveAttribute('data-drag-over', 'false')
+  })
+
+  it('已选文件显示名称+大小 chip，可移除', () => {
+    act(() => {
+      useRecognizeStore.getState().setFile({
+        path: 'D:/media/sine.wav',
+        name: 'sine.wav',
+        size: 2048,
+        kind: 'audio'
+      })
+    })
+    render(<Dropzone />)
+    expect(screen.getByTestId('file-chip')).toHaveTextContent('sine.wav')
+    expect(screen.getByTestId('file-chip')).toHaveTextContent('2.0 KB')
+    fireEvent.click(screen.getByTestId('file-clear'))
+    expect(useRecognizeStore.getState().file).toBeNull()
+  })
+})
+
+describe('ParamsPanel', () => {
+  function renderPanel(): void {
+    render(
+      <MemoryRouter>
+        <ParamsPanel />
+      </MemoryRouter>
+    )
+  }
+
+  it('start 按钮需要文件：无文件禁用，选文件后启用；运行中切换为取消按钮', async () => {
+    renderPanel()
+    const start = screen.getByTestId('start-btn')
+    expect(start).toBeDisabled()
+    expect(screen.queryByTestId('cancel-btn')).not.toBeInTheDocument()
+
+    act(() => {
+      useRecognizeStore.getState().setFile({
+        path: 'D:/media/sine.wav',
+        name: 'sine.wav',
+        size: 0,
+        kind: 'audio'
+      })
+    })
+    expect(screen.getByTestId('start-btn')).toBeEnabled()
+
+    fireEvent.click(screen.getByTestId('start-btn'))
+    await waitFor(() => expect(screen.getByTestId('cancel-btn')).toBeInTheDocument())
+    expect(screen.queryByTestId('start-btn')).not.toBeInTheDocument()
+  })
+
+  it('参数控件齐全：引擎/语言/后端单选/6+全部输出/开关默认值/diarize 禁用提示', () => {
+    act(() => {
+      useRecognizeStore.setState({
+        engines: [
+          { id: 'whisper-base', label: 'Whisper base', available: true, modelPresent: true },
+          { id: 'text', label: 'Text import', available: true },
+          { id: 'ocr', label: 'OCR', available: true }
+        ]
+      })
+    })
+    renderPanel()
+
+    expect(screen.getByTestId('engine-select')).toBeInTheDocument()
+    expect(screen.getByTestId('lang-select')).toBeInTheDocument()
+    for (const backend of ['auto', 'text', 'stt', 'ocr']) {
+      expect(screen.getByTestId(`backend-${backend}`)).toBeInTheDocument()
+    }
+    for (const format of ['txt', 'md', 'srt', 'vtt', 'json', 'csv']) {
+      expect(screen.getByTestId(`fmt-${format}`)).toBeInTheDocument()
+    }
+    expect(screen.getByTestId('fmt-all')).toBeInTheDocument()
+
+    // 默认开：时间戳/不确定标记/标点/规范化；默认关：diarize（禁用 + 提示）
+    expect(screen.getByTestId('opt-timestamps')).toBeChecked()
+    expect(screen.getByTestId('opt-uncertain')).toBeChecked()
+    expect(screen.getByTestId('opt-punct')).toBeChecked()
+    expect(screen.getByTestId('opt-normalize')).toBeChecked()
+    expect(screen.getByTestId('opt-diarize')).toBeDisabled()
+    expect(screen.getByTestId('opt-diarize-hint')).toHaveTextContent('需要质量引擎（后续计划）')
+  })
+
+  it('fmt-all 全选/清空；引擎模型缺失时显示设置提示', () => {
+    act(() => {
+      useRecognizeStore.setState({
+        engines: [
+          { id: 'whisper-base', label: 'Whisper base', available: true, modelPresent: false }
+        ]
+      })
+    })
+    renderPanel()
+
+    fireEvent.click(screen.getByTestId('fmt-all'))
+    expect(useRecognizeStore.getState().options.outputs).toHaveLength(6)
+    fireEvent.click(screen.getByTestId('fmt-all'))
+    expect(useRecognizeStore.getState().options.outputs).toHaveLength(0)
+
+    expect(screen.getByTestId('engine-hint')).toHaveTextContent('模型管理')
+    fireEvent.click(screen.getByTestId('engine-hint-settings'))
+  })
+})
+
+describe('RecognizePage', () => {
+  function renderPage(): void {
+    render(
+      <MemoryRouter>
+        <RecognizePage />
+      </MemoryRouter>
+    )
+  }
+
+  it('页面渲染标题/拖拽区/参数面板，init 拉取引擎', async () => {
+    renderPage()
+    expect(screen.getByTestId('recognize-title')).toHaveTextContent('识别工作台')
+    expect(screen.getByTestId('recognize-dropzone')).toBeInTheDocument()
+    expect(screen.getByTestId('params-panel')).toBeInTheDocument()
+    await waitFor(() => expect(useRecognizeStore.getState().engines).toHaveLength(3))
+  })
+
+  it('done toast：成功文案 + isNewMaterial=false 附加同文提示', () => {
+    renderPage()
+    act(() => {
+      useRecognizeStore.setState({
+        toast: { message: 'done', variant: 'success', duplicate: true }
+      })
+    })
+    expect(screen.getByTestId('recognize-toast')).toHaveTextContent('已收录入识别记录')
+    expect(screen.getByTestId('recognize-toast-dup')).toHaveTextContent(
+      '同文材料已存在，本次仅记录活动'
+    )
+
+    act(() => useRecognizeStore.getState().dismissToast())
+    expect(screen.queryByTestId('recognize-toast')).not.toBeInTheDocument()
+  })
+
+  it('error 条与取消 toast 渲染', () => {
+    renderPage()
+    act(() => useRecognizeStore.getState().setError('ffmpeg failed (1)'))
+    expect(screen.getByTestId('recognize-error')).toHaveTextContent('ffmpeg failed (1)')
+
+    act(() => {
+      useRecognizeStore.setState({
+        error: null,
+        toast: { message: 'canceled', variant: 'info', duplicate: false }
+      })
+    })
+    expect(screen.getByTestId('recognize-toast')).toHaveTextContent('已取消')
+  })
+})

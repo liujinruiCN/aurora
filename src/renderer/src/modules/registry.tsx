@@ -20,7 +20,7 @@ export const moduleRegistry: ModuleEntry[] = [
   },
   {
     manifest: { id: 'recognize', order: 2, route: '/recognize', icon: 'waveform', titleKey: 'nav.recognize', descriptionKey: 'dashboard.cardRecognize' },
-    Page: placeholder
+    Page: lazy(async () => import('./recognize/page'))
   },
   {
     manifest: { id: 'records', order: 3, route: '/records', icon: 'clock-counter-clockwise', titleKey: 'nav.records' },

@@ -1,0 +1,277 @@
+import { create } from 'zustand'
+import type { MaterialEntry, RecordEntry } from '@shared/library'
+import type { ModelStatus } from '@shared/models'
+import type {
+  EngineId,
+  EngineStatus,
+  JobEvent,
+  JobPhase,
+  OutputFormat,
+  RecognitionOptions
+} from '@shared/recognition'
+import { OUTPUT_FORMATS } from '@shared/recognition'
+
+/** 拖入/选择文件的种类（决定默认引擎与展示） */
+export type FileKind = 'audio' | 'video' | 'image' | 'text' | 'unknown'
+
+export interface RecognizeFile {
+  path: string
+  /** 文件名（含扩展名） */
+  name: string
+  /** 字节数；系统对话框选择时未知，记 0（UI 隐藏大小） */
+  size: number
+  kind: FileKind
+}
+
+/**
+ * 引擎下拉项：后端 recognition:engines（可用性真相）+ models:list 资产提示。
+ * whisper-* 引擎的模型文件探测不在 engines 端点内，用 modelPresent 补充展示。
+ */
+export interface EngineMeta extends EngineStatus {
+  modelPresent?: boolean
+}
+
+export interface RecognizeJob {
+  id: string
+  phase: JobPhase
+  progress: number
+}
+
+export interface RecognizeResult {
+  record: RecordEntry
+  material: MaterialEntry
+  isNewMaterial: boolean
+  outputs: string[]
+}
+
+export type ToastMessage = 'done' | 'canceled'
+
+export interface RecognizeToast {
+  /** i18n 键后缀：页面渲染 recognize.toast.<message> */
+  message: ToastMessage
+  variant: 'success' | 'info'
+  /** done 且 isNewMaterial === false：页面附加「同文材料已存在，本次仅记录活动」 */
+  duplicate: boolean
+}
+
+export interface RecognizeState {
+  file: RecognizeFile | null
+  options: RecognitionOptions
+  engines: EngineMeta[]
+  job: RecognizeJob | null
+  result: RecognizeResult | null
+  error: string | null
+  toast: RecognizeToast | null
+
+  /** 页面挂载：订阅一次识别事件广播 + 加载引擎可用性 */
+  init(): Promise<void>
+  loadEngines(): Promise<void>
+  setFile(file: RecognizeFile | null): void
+  patchOptions(partial: Partial<RecognitionOptions>): void
+  start(): Promise<void>
+  cancel(): Promise<void>
+  reset(): void
+  setError(message: string | null): void
+  clearError(): void
+  dismissToast(): void
+}
+
+export const DEFAULT_RECOGNITION_OPTIONS: RecognitionOptions = {
+  engine: 'whisper-base',
+  language: 'auto',
+  backend: 'auto',
+  diarize: false,
+  timestamps: true,
+  markUncertain: true,
+  punctuation: true,
+  normalizeText: true,
+  outputs: ['txt', 'srt']
+}
+
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'ape', 'wma'])
+const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi'])
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif'])
+const TEXT_EXTENSIONS = new Set(['txt', 'md', 'json', 'srt', 'vtt'])
+
+/** 扩展名 → 文件种类（与主进程 RecognitionService 的后端解析表同口径） */
+export function fileKindOf(path: string): FileKind {
+  const ext = path.toLowerCase().split('.').pop() ?? ''
+  if (AUDIO_EXTENSIONS.has(ext)) return 'audio'
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video'
+  if (IMAGE_EXTENSIONS.has(ext)) return 'image'
+  if (TEXT_EXTENSIONS.has(ext)) return 'text'
+  return 'unknown'
+}
+
+/** 路径取文件名（Windows/Unix 分隔符均支持） */
+export function baseNameOf(path: string): string {
+  const segments = path.split(/[\\/]/)
+  return segments[segments.length - 1] ?? path
+}
+
+/** 文件种类 → 兼容引擎（首项为默认）；unknown 无限定 */
+const KIND_ENGINES: Record<Exclude<FileKind, 'unknown'>, readonly [EngineId, ...EngineId[]]> = {
+  audio: ['whisper-base', 'whisper-small'],
+  video: ['whisper-base', 'whisper-small'],
+  image: ['ocr'],
+  text: ['text']
+}
+
+const clamp01 = (value: number): number =>
+  Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 1)
+
+const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** 模块级事件订阅句柄（单例守卫：识别服务是单并发广播，页面反复挂载不重复订阅） */
+let detachEvents: (() => void) | null = null
+
+export const useRecognizeStore = create<RecognizeState>((set, get) => {
+  function handleEvent(event: JobEvent): void {
+    const current = get().job
+    // 无事可做 / 非本次任务的事件（start() 尚未拿到 jobId 时 id 为空，照单接收）
+    if (current === null) return
+    if (current.id !== '' && current.id !== event.jobId) return
+
+    if (event.phase === 'done') {
+      if (!event.record || !event.material) {
+        set({ job: null, error: 'done event missing result payload' })
+        return
+      }
+      set({
+        job: null,
+        result: {
+          record: event.record,
+          material: event.material,
+          isNewMaterial: event.isNewMaterial !== false,
+          outputs: event.outputs ?? []
+        },
+        toast: { message: 'done', variant: 'success', duplicate: event.isNewMaterial === false }
+      })
+      return
+    }
+
+    if (event.phase === 'error') {
+      if (event.error === 'canceled') {
+        // 取消不是失败：清任务、给 info toast，不写 error
+        set({ job: null, toast: { message: 'canceled', variant: 'info', duplicate: false } })
+        return
+      }
+      set({ job: null, error: event.error ?? 'unknown error', toast: null })
+      return
+    }
+
+    set({ job: { id: event.jobId, phase: event.phase, progress: clamp01(event.progress) } })
+  }
+
+  function ensureSubscribed(): void {
+    if (detachEvents !== null) return
+    detachEvents = window.aurora.recognition.onEvent(handleEvent)
+  }
+
+  return {
+    file: null,
+    options: { ...DEFAULT_RECOGNITION_OPTIONS },
+    engines: [],
+    job: null,
+    result: null,
+    error: null,
+    toast: null,
+
+    async init() {
+      ensureSubscribed()
+      await get().loadEngines()
+    },
+
+    async loadEngines() {
+      try {
+        const [statuses, models] = await Promise.all([
+          window.aurora.recognition.engines(),
+          // 资产提示是增强信息：失败不阻塞引擎列表
+          window.aurora.models.list().catch((): ModelStatus[] => [])
+        ])
+        const whisperPresent = new Map<string, boolean>(
+          models.filter((m) => m.kind === 'whisper').map((m) => [m.id, m.present])
+        )
+        set({
+          engines: statuses.map((status) =>
+            status.id.startsWith('whisper-')
+              ? { ...status, modelPresent: whisperPresent.get(status.id) ?? false }
+              : { ...status }
+          )
+        })
+      } catch (err) {
+        set({ error: errorMessage(err) })
+      }
+    },
+
+    setFile(file) {
+      if (file === null) {
+        set({ file: null })
+        return
+      }
+      const next: Partial<RecognizeState> = { file, result: null, error: null, toast: null }
+      if (file.kind !== 'unknown' && !KIND_ENGINES[file.kind].includes(get().options.engine)) {
+        // 引擎与输入类型不匹配会被后端拒绝：换文件时自动切到兼容引擎
+        next.options = { ...get().options, engine: KIND_ENGINES[file.kind][0] }
+      }
+      set(next)
+    },
+
+    patchOptions(partial) {
+      const patch: Partial<RecognitionOptions> = { ...partial }
+      if (partial.outputs) {
+        const wanted = new Set<OutputFormat>(partial.outputs)
+        patch.outputs = OUTPUT_FORMATS.filter((format) => wanted.has(format))
+      }
+      set({ options: { ...get().options, ...patch } })
+    },
+
+    async start() {
+      const { file, job, options } = get()
+      if (file === null || job !== null) return
+      // 页面挂载已 init 订阅；此处再保证一次（单例守卫，重复调用无副作用）
+      ensureSubscribed()
+      // 先进入「启动中」态（id 未知）：首个事件可能在 invoke 返回前到达
+      set({
+        job: { id: '', phase: 'preprocess', progress: 0 },
+        result: null,
+        error: null,
+        toast: null
+      })
+      try {
+        const { jobId } = await window.aurora.recognition.start({ path: file.path, options })
+        const current = get().job
+        // 任务可能在 invoke 返回前就已完成/失败（已被事件清空），不再回写
+        if (current !== null && current.id === '') set({ job: { ...current, id: jobId } })
+      } catch (err) {
+        set({ job: null, error: errorMessage(err) })
+      }
+    },
+
+    async cancel() {
+      const { job } = get()
+      if (job === null || job.id === '') return
+      try {
+        await window.aurora.recognition.cancel(job.id)
+      } catch (err) {
+        set({ error: errorMessage(err) })
+      }
+    },
+
+    reset() {
+      set({ job: null, result: null, error: null, toast: null })
+    },
+
+    setError(message) {
+      set({ error: message })
+    },
+
+    clearError() {
+      set({ error: null })
+    },
+
+    dismissToast() {
+      set({ toast: null })
+    }
+  }
+})

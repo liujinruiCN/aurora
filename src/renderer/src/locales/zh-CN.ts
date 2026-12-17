@@ -87,6 +87,65 @@ const zhCN = {
         cancelEdit: '取消'
       }
     },
+    recognize: {
+      title: '识别工作台',
+      dropHint: '拖放音频、视频、图片或文本文件到这里，或点击选择',
+      formatsLine:
+        '音频（mp3 wav flac ape m4a…）· 视频（mp4 mkv mov webm…）· 图片（png jpg webp…）· 文本（txt md json srt vtt）',
+      chooseFile: '选择文件',
+      fileClear: '移除文件',
+      dropError: '无法读取拖入文件的路径，请改用「选择文件」',
+      enginesLoading: '加载引擎…',
+      unavailable: '不可用',
+      modelHint: '引擎模型未就绪：请在「设置 → 模型管理」下载或手动导入（设置页占位，后续计划）。',
+      modelHintAction: '前往设置',
+      start: '开始识别',
+      cancel: '取消',
+      errorDismiss: '关闭提示',
+      options: {
+        engine: '识别引擎',
+        language: '语言',
+        backend: '识别后端',
+        outputs: '输出格式',
+        allFormats: '全部',
+        swDiarize: '说话人分离',
+        diarizeHint: '需要质量引擎（后续计划）',
+        swTimestamps: '时间戳',
+        swUncertain: '标记不确定内容',
+        swPunct: '标点恢复',
+        swNormalize: '文本规范化'
+      },
+      backend: {
+        auto: '自动',
+        text: '转写文本',
+        stt: 'STT / ASR',
+        ocr: 'OCR'
+      },
+      lang: {
+        auto: '自动',
+        zh: '中文',
+        en: 'English',
+        ja: '日本語',
+        ko: '한국어',
+        fr: 'Français',
+        de: 'Deutsch',
+        es: 'Español',
+        ru: 'Русский'
+      },
+      phase: {
+        preprocess: '预处理',
+        recognize: '识别中',
+        post: '后处理',
+        write: '写出结果',
+        done: '完成',
+        error: '失败'
+      },
+      toast: {
+        done: '已收录入识别记录',
+        duplicate: '同文材料已存在，本次仅记录活动',
+        canceled: '已取消'
+      }
+    },
     settings: {
       title: '设置',
       appearance: '外观',

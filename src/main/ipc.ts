@@ -8,6 +8,7 @@ import type {
 import type { AppInfo } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
 import type { PracticeReportInput } from '@shared/practice'
+import type { ModelStatus } from '@shared/models'
 import type { OutputFormat, RecognitionOptions } from '@shared/recognition'
 import { OUTPUT_FORMATS } from '@shared/recognition'
 import type { TranscriptDoc } from '@shared/transcript'
@@ -79,9 +80,25 @@ const MEDIA_FILTERS = [
 
 const TRANSCRIPT_FILTERS = [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'json'] }]
 
+/**
+ * Ruling Q18：识别页「选择文件」使用 any —— 音频+视频+图片+文本+字幕全枚举。
+ * 后缀集合与 RecognitionService 的后端解析表保持一致（audio/video → stt、image → ocr、text → text）。
+ */
+const ANY_FILTERS = [
+  {
+    name: 'Audio',
+    extensions: ['mp3', 'wav', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'ape', 'wma']
+  },
+  { name: 'Video', extensions: ['mp4', 'webm', 'mov', 'mkv', 'avi'] },
+  { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif'] },
+  { name: 'Text & Subtitles', extensions: ['txt', 'md', 'json', 'srt', 'vtt'] },
+  { name: 'All Files', extensions: ['*'] }
+]
+
 function filtersFor(kind: unknown): OpenDialogOptions['filters'] | null {
   if (kind === 'media') return MEDIA_FILTERS
   if (kind === 'transcript') return TRANSCRIPT_FILTERS
+  if (kind === 'any') return ANY_FILTERS
   return null
 }
 
@@ -240,6 +257,16 @@ export function bindLibraryUpdate(ipc: IpcHandleLike, library: LibraryService): 
     const parsed: TranscriptDoc = parseJson(text)
     return library.updateTranscript(recordId, parsed)
   })
+}
+
+/** 模型列表的最小结构（ModelManager 子集，便于注入桩） */
+export interface ModelLister {
+  list(): Promise<ModelStatus[]>
+}
+
+/** models:list —— 模型资产状态（识别页可用性提示；T7 引入） */
+export function bindModels(ipc: IpcHandleLike, models: ModelLister): void {
+  ipc.handle(IPC.modelsList, () => models.list())
 }
 
 const TTS_MAX_TEXT_CHARS = 20000
