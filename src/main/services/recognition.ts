@@ -306,6 +306,8 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
 
       publish({ jobId, phase: 'write', progress: 0 })
       const mediaHash = await hashFile(path)
+      // 写阶段取消守卫：哈希不可中断，完成后再入库会导致已取消任务落库/写出
+      if (isCanceled(item)) throw new Error('canceled')
       const registered = await deps.library.registerResult({
         sourcePath: path,
         sourceType: sourceTypeOf(backend, path),

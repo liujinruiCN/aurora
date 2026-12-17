@@ -135,7 +135,7 @@ if (!app.requestSingleInstanceLock()) {
         }
       }
     })
-    bindRecognition(ipcMain, { service: recognition, dialog })
+    bindRecognition(ipcMain, { service: recognition })
     // 结果面板输出定位（T8）：recognition:revealOutputs → shell.showItemInFolder
     bindRecognitionReveal(ipcMain, shell)
     // TTS 合成闭环（Plan 3 T6）：sherpa 优先（模型目录就绪才激活）→ SAPI 保底；

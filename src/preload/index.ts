@@ -55,7 +55,6 @@ const api: AuroraApi = {
     start: (input) => ipcRenderer.invoke(IPC.recognitionStart, input),
     cancel: (jobId) => ipcRenderer.invoke(IPC.recognitionCancel, jobId),
     engines: () => ipcRenderer.invoke(IPC.recognitionEngines),
-    pickOutputDir: () => ipcRenderer.invoke(IPC.recognitionPickOutputDir),
     revealOutputs: (path) => ipcRenderer.invoke(IPC.recognitionRevealOutputs, path),
     onEvent: (cb) => {
       // 事件为广播（非一次性），退订时须移除同一 listener 引用

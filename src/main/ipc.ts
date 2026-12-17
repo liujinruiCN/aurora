@@ -210,18 +210,12 @@ function assertRecognitionOptions(value: unknown): asserts value is RecognitionO
   if (!Array.isArray(outputs) || !outputs.every(isOutputFormat)) fail()
 }
 
-/** 目录选择对话框的最小结构（便于注入桩） */
-export interface DirectoryDialogLike {
-  showOpenDialog(options: OpenDialogOptions): Promise<OpenDialogReturnValue>
-}
-
 export interface RecognitionIpcDeps {
   service: RecognitionService
-  dialog: DirectoryDialogLike
 }
 
 /**
- * 识别 IPC（Plan 3 T5）：start/cancel/engines/pickOutputDir。
+ * 识别 IPC（Plan 3 T5）：start/cancel/engines。
  * 事件不走 invoke，而由主进程在识别服务 emit 中广播 `recognition:event`。
  */
 export function bindRecognition(ipc: IpcHandleLike, deps: RecognitionIpcDeps): void {
@@ -236,12 +230,6 @@ export function bindRecognition(ipc: IpcHandleLike, deps: RecognitionIpcDeps): v
     deps.service.cancel(jobId)
   })
   ipc.handle(IPC.recognitionEngines, () => deps.service.engines())
-  ipc.handle(IPC.recognitionPickOutputDir, async () => {
-    const result = await deps.dialog.showOpenDialog({
-      properties: ['openDirectory', 'createDirectory']
-    })
-    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
-  })
 }
 
 /** 文件管理器最小结构（便于注入桩） */

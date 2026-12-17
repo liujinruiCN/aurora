@@ -152,8 +152,7 @@ describe('bindRecognition', () => {
       await writeFile(file, 'hello\n', 'utf8')
       const ipc = fakeIpc()
       const svc = fakeService()
-      const dialog = { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })) }
-      bindRecognition(ipc, { service: svc as unknown as RecognitionService, dialog })
+      bindRecognition(ipc, { service: svc as unknown as RecognitionService })
 
       await expect(
         ipc.invoke(IPC.recognitionStart, { path: join(dir, 'missing.txt'), options: options() })
@@ -178,11 +177,10 @@ describe('bindRecognition', () => {
     }
   })
 
-  it('cancel 校验 jobId；engines 直通；pickOutputDir 走目录对话框', async () => {
+  it('cancel 校验 jobId；engines 直通', async () => {
     const ipc = fakeIpc()
     const svc = fakeService()
-    const dialog = { showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: ['D:/exports'] })) }
-    bindRecognition(ipc, { service: svc as unknown as RecognitionService, dialog })
+    bindRecognition(ipc, { service: svc as unknown as RecognitionService })
 
     await expect(ipc.invoke(IPC.recognitionCancel, 42)).rejects.toThrow('invalid job id')
     await ipc.invoke(IPC.recognitionCancel, 'job-9')
@@ -191,13 +189,6 @@ describe('bindRecognition', () => {
     expect(await ipc.invoke(IPC.recognitionEngines)).toEqual([
       { id: 'text', label: 'Text import', available: true }
     ])
-
-    expect(await ipc.invoke(IPC.recognitionPickOutputDir)).toBe('D:/exports')
-    expect(dialog.showOpenDialog).toHaveBeenCalledWith({
-      properties: ['openDirectory', 'createDirectory']
-    })
-    dialog.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
-    expect(await ipc.invoke(IPC.recognitionPickOutputDir)).toBeNull()
   })
 })
 

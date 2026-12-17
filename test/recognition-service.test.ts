@@ -806,3 +806,48 @@ describe('ocr provider', () => {
     ).rejects.toThrow('only supports image input')
   })
 })
+
+// ---------------------------------------------------------------- write-phase cancel
+
+describe('RecognitionService write phase', () => {
+  it('哈希进行中取消：哈希完成后中止于入库前，terminal error 为 canceled 且未注册记录', async () => {
+    const h = harness(base)
+    const text = fakeProvider('text', 'Fake Text', async () => textDoc)
+    const hashStarted = deferred<void>()
+    const hashGate = deferred<string>()
+    const registerSpy = vi.spyOn(h.library, 'registerResult')
+    const svc = h.create(
+      { text },
+      {
+        // 可挂起的哈希注入：模拟不可中断的写阶段哈希
+        hashFile: async () => {
+          hashStarted.resolve()
+          return hashGate.promise
+        }
+      }
+    )
+    const file = join(base, 'notes.txt')
+    await writeFile(file, 'hello\n', 'utf8')
+    const { jobId } = await svc.enqueue({
+      path: file,
+      options: recognitionOptions({ engine: 'text', outputs: ['txt'] })
+    })
+
+    await hashStarted.promise
+    svc.cancel(jobId)
+    hashGate.resolve('a'.repeat(64))
+
+    const errorEvent = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'error',
+      'write-phase cancel'
+    )
+    expect(errorEvent.error).toBe('canceled')
+    expect(registerSpy).not.toHaveBeenCalled()
+    expect(
+      h.collector.events.some((event) => event.jobId === jobId && event.phase === 'done')
+    ).toBe(false)
+    expect(await h.library.listRecords()).toEqual([])
+    // 未注册即未写出：导出目录无产物
+    await expect(access(join(h.exportsDir, 'notes.txt'))).rejects.toThrow()
+  })
+})
