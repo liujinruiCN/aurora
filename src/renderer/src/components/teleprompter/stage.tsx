@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { TranscriptDoc, TranscriptWord } from '@shared/transcript'
+import type { TranscriptDoc } from '@shared/transcript'
 import { usePlayerStore } from '../../state/player'
 import { flattenDoc } from '../../lib/teleprompter/active'
 import { mergeWordWithNext, retimeWord, setWordText, splitWord } from '../../lib/teleprompter/edit'
@@ -13,62 +13,83 @@ import { ScrollMode } from './scroll-mode'
 const NUDGE_SEC = 0.05
 /** 时间输入框保留两位小数的显示格式。 */
 const formatSec = (value: number): string => (Math.round(value * 100) / 100).toFixed(2)
+/**
+ * 解析时间输入：空串或非有限数返回 null。
+ * 调用方回退到原始词时间——空输入绝不能被 Number('') 悄悄当成 0。
+ */
+const parseSec = (raw: string): number | null => {
+  const t = raw.trim()
+  if (t === '') return null
+  const n = Number(t)
+  return Number.isFinite(n) ? n : null
+}
 
 export interface WordEditorProps {
   doc: TranscriptDoc
   /** 全局词索引（与舞台 data-wi / edit.ts 一致）。 */
   wordIndex: number
-  word: TranscriptWord
-  /** 段内存在下一个词时才允许合并。 */
-  canMerge: boolean
-  /** 至少两个码点才允许拆分。 */
-  canSplit: boolean
-  /** 取消/应用后关闭（Stage 负责把选中态置 null）。 */
+  /** 应用编辑后的新文档（Stage 负责落库；attachTranscriptDoc 会顺带清空选中 → 面板卸载）。 */
+  onApply(next: TranscriptDoc): void
+  /** 取消或没有实际变更时关闭（Stage 负责把选中态置 null）。 */
   onClose(): void
 }
 
 /**
  * 词编辑内联面板（T11）：文本、起止时间、±50ms 微调、合并下词、拆分、应用、取消。
  * 采用底部浮动卡片而非 Radix Popover，控制复杂度；面板挂在 stage 内部相对定位容器下。
- * ±50ms 与文本/时间输入都只改草稿，点「应用」才落库（edit 纯函数产新 doc → attachTranscriptDoc）。
+ * ±50ms 与文本/时间输入都只改草稿，点「应用」才落库（edit 纯函数产新 doc → onApply）。
+ * 变更检测基于「格式化草稿 vs 格式化原值」：仅改文本不会触发重计时（保留原始浮点时间）。
  */
 export function WordEditor({
   doc,
   wordIndex,
-  word,
-  canMerge,
-  canSplit,
+  onApply,
   onClose
 }: WordEditorProps): React.JSX.Element {
   const { t } = useTranslation()
-  const attachTranscriptDoc = usePlayerStore((state) => state.attachTranscriptDoc)
-  // 组件以 wordIndex 为 key 挂载，换词即重置草稿；应用后选中态清空，面板随之卸载。
-  const [text, setText] = useState(word.text)
-  const [startText, setStartText] = useState(formatSec(word.start))
-  const [endText, setEndText] = useState(formatSec(word.end))
+  // 词与合并/拆分可用性从 doc 推导，组件不依赖 store，可直接在测试中渲染。
+  const flat = flattenDoc(doc)
+  const word = flat.words[wordIndex]
+  const segIndex = flat.segOf[wordIndex]
+  const segWordIndices = segIndex !== undefined ? (flat.segWords[segIndex] ?? []) : []
+  const posInSeg = segWordIndices.indexOf(wordIndex)
+  const canMerge = posInSeg >= 0 && posInSeg < segWordIndices.length - 1
+  const canSplit = word !== undefined && Array.from(word.text).length >= 2
 
+  // 组件以 wordIndex 为 key 挂载，换词即重置草稿；应用后选中态清空，面板随之卸载。
+  const [textDraft, setTextDraft] = useState(word?.text ?? '')
+  const [startText, setStartText] = useState(word ? formatSec(word.start) : '')
+  const [endText, setEndText] = useState(word ? formatSec(word.end) : '')
+
+  // 索引越界（如快速合并后旧索引失效）时不渲染面板。
+  if (!word) return <></>
+
+  // 微调只改草稿：任一输入解析失败时以原始时间为基准，而不是把空输入当 0 参与计算。
   const nudge = (deltaSec: number): void => {
-    const start = Number(startText)
-    const end = Number(endText)
-    if (!Number.isFinite(start) || !Number.isFinite(end)) return
+    const start = parseSec(startText) ?? word.start
+    const end = parseSec(endText) ?? word.end
     setStartText(formatSec(start + deltaSec))
     setEndText(formatSec(end + deltaSec))
   }
 
   const apply = (): void => {
-    let nextDoc = doc
-    if (text.trim() !== word.text) nextDoc = setWordText(nextDoc, wordIndex, text)
-    const start = Number(startText)
-    const end = Number(endText)
-    if (
-      Number.isFinite(start) &&
-      Number.isFinite(end) &&
-      (start !== word.start || end !== word.end)
-    ) {
-      nextDoc = retimeWord(nextDoc, wordIndex, start, end)
+    const s = parseSec(startText)
+    const e = parseSec(endText)
+    // 与格式化后的原值比较：看起来没变的时间不重写（纯改文本时保留原始浮点时间）。
+    const sameStart = startText === formatSec(word.start)
+    const sameEnd = endText === formatSec(word.end)
+    const textChanged = textDraft !== word.text
+    if (!textChanged && sameStart && sameEnd) {
+      onClose()
+      return
     }
-    // attachTranscriptDoc 会把 selectedWordIndex 清空，面板随之关闭
-    if (nextDoc !== doc) attachTranscriptDoc(nextDoc)
+    let nextDoc = doc
+    if (textChanged && textDraft.trim() !== '') nextDoc = setWordText(nextDoc, wordIndex, textDraft)
+    if (!sameStart || !sameEnd) {
+      // 无法解析的字段回退原值；重计时基于上一步的结果 doc 组合。
+      nextDoc = retimeWord(nextDoc, wordIndex, s ?? word.start, e ?? word.end)
+    }
+    if (nextDoc !== doc) onApply(nextDoc)
     else onClose()
   }
 
@@ -96,8 +117,8 @@ export function WordEditor({
             data-testid="word-text"
             aria-label="text"
             type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
+            value={textDraft}
+            onChange={(e) => setTextDraft(e.target.value)}
             className={`${inputClass} w-full`}
           />
         </label>
@@ -151,7 +172,7 @@ export function WordEditor({
           variant="subtle"
           size="sm"
           disabled={!canMerge}
-          onClick={() => attachTranscriptDoc(mergeWordWithNext(doc, wordIndex))}
+          onClick={() => onApply(mergeWordWithNext(doc, wordIndex))}
         >
           {t('teleprompter.wordEditor.mergeNext')}
         </Button>
@@ -160,7 +181,7 @@ export function WordEditor({
           variant="subtle"
           size="sm"
           disabled={!canSplit}
-          onClick={() => attachTranscriptDoc(splitWord(doc, wordIndex))}
+          onClick={() => onApply(splitWord(doc, wordIndex))}
         >
           {t('teleprompter.wordEditor.splitWord')}
         </Button>
@@ -193,6 +214,7 @@ export function TeleprompterStage(): React.JSX.Element {
   const playing = usePlayerStore((state) => state.playing)
   const selectedWordIndex = usePlayerStore((state) => state.selectedWordIndex)
   const selectWord = usePlayerStore((state) => state.selectWord)
+  const attachTranscriptDoc = usePlayerStore((state) => state.attachTranscriptDoc)
   const wordCount = doc ? doc.segments.reduce((n, s) => n + s.words.length, 0) : 0
 
   // 无文档或无词级时间（如 SRT/VTT 导入未内插）时都给出导入提示，避免舞台静默空白。
@@ -267,19 +289,12 @@ export function TeleprompterStage(): React.JSX.Element {
     }
   })()
 
-  // 选中词的位置信息：全局索引 → 词对象 + 段内位置（合并/拆分按钮的可用性）
+  // 选中词的存在性：全局索引存在且 doc 内可取到词（合并/拆分可用性由 WordEditor 自行推导）
   const flat = selectedWordIndex !== null ? flattenDoc(doc) : null
   const selectedWord =
     flat && selectedWordIndex !== null && selectedWordIndex >= 0
       ? flat.words[selectedWordIndex]
       : undefined
-  const selectedSegIndex =
-    flat && selectedWordIndex !== null ? flat.segOf[selectedWordIndex] : undefined
-  const segWordIndices =
-    flat && selectedSegIndex !== undefined ? (flat.segWords[selectedSegIndex] ?? []) : []
-  const posInSeg = selectedWordIndex !== null ? segWordIndices.indexOf(selectedWordIndex) : -1
-  const canMerge = posInSeg >= 0 && posInSeg < segWordIndices.length - 1
-  const canSplit = selectedWord !== undefined && Array.from(selectedWord.text).length >= 2
   // line 模式不参与词编辑（舞台只显示当前段与邻段，点击语义会让用户误编辑不可见的词）
   const editorOpen =
     displayMode !== 'line' && selectedWord !== undefined && selectedWordIndex !== null
@@ -292,9 +307,7 @@ export function TeleprompterStage(): React.JSX.Element {
           key={selectedWordIndex}
           doc={doc}
           wordIndex={selectedWordIndex}
-          word={selectedWord}
-          canMerge={canMerge}
-          canSplit={canSplit}
+          onApply={attachTranscriptDoc}
           onClose={() => selectWord(null)}
         />
       )}
