@@ -518,7 +518,9 @@ describe('bindLibraryQueries（Plan 3 T9 记录页）', () => {
       listMaterials: vi.fn(async () => [{ id: 'mat-1' }]),
       getTranscript: vi.fn(async (recordId: string) => ({ version: 1, segments: [{ text: recordId }] })),
       setCategory: vi.fn(async (materialId: string, category: string) => ({ id: materialId, category })),
-      removeRecord: vi.fn(async () => undefined)
+      removeRecord: vi.fn(async (_id: string, _opts?: { deleteFiles?: boolean }) => ({
+        removedFiles: 0
+      }))
     }
   }
 
@@ -565,8 +567,23 @@ describe('bindLibraryQueries（Plan 3 T9 记录页）', () => {
       ipc.invoke(IPC.librarySetCategory, { materialId: 42, category: 'pre' })
     ).rejects.toThrow('invalid material id')
 
-    await expect(ipc.invoke(IPC.libraryRemoveRecord, { recordId: 'rec-1' })).resolves.toBeUndefined()
-    expect(library.removeRecord).toHaveBeenCalledWith('rec-1')
+    // 删除记录：deleteFiles 缺省按 false 透传，返回 {removedFiles}
+    await expect(ipc.invoke(IPC.libraryRemoveRecord, { recordId: 'rec-1' })).resolves.toEqual({
+      removedFiles: 0
+    })
+    expect(library.removeRecord).toHaveBeenCalledWith('rec-1', { deleteFiles: false })
+    await expect(
+      ipc.invoke(IPC.libraryRemoveRecord, { recordId: 'rec-1', deleteFiles: true })
+    ).resolves.toEqual({ removedFiles: 0 })
+    expect(library.removeRecord).toHaveBeenCalledWith('rec-1', { deleteFiles: true })
+    await expect(
+      ipc.invoke(IPC.libraryRemoveRecord, { recordId: 'rec-1', deleteFiles: 'yes' })
+    ).rejects.toThrow('invalid deleteFiles')
+    await expect(
+      ipc.invoke(IPC.libraryRemoveRecord, { recordId: 'rec-1', deleteFiles: 1 })
+    ).rejects.toThrow('invalid deleteFiles')
+    // 非法 deleteFiles 不触达服务层
+    expect(library.removeRecord).toHaveBeenCalledTimes(2)
     await expect(ipc.invoke(IPC.libraryRemoveRecord, { recordId: 7 })).rejects.toThrow(
       'invalid record id'
     )

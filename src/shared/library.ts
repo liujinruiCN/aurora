@@ -83,6 +83,11 @@ export interface RecordEntry {
   transcriptId: string
   status: RecordStatus
   title: string
+  /**
+   * 本次识别写出的导出文件绝对路径（Plan 6 T5 / issue #2）。
+   * 旧索引记录无此字段（兼容读取）；删除记录时可选择连带清理这些文件与转写正文。
+   */
+  outputs?: string[]
 }
 
 /** 材料（按文本指纹去重；activeRecordId 指向当前活动记录） */
@@ -106,6 +111,8 @@ export interface RegisterResultInput {
   durationMs: number
   /** 标题提示；缺省回退源文件名（去扩展名） */
   titleHint?: string
+  /** 导出文件绝对路径（写出结果，持久化到索引记录）；空数组视为无 */
+  outputs?: string[]
 }
 
 export interface RegisterResult {

@@ -148,8 +148,11 @@ export interface AuroraApi {
     getTranscript(recordId: string): Promise<TranscriptDoc | null>
     /** 写材料分类（lesson / pre / other），返回更新后的材料 */
     setCategory(materialId: string, category: MaterialCategory): Promise<MaterialEntry>
-    /** 仅移除索引中的记录（不删转写文件），记录页删除行 */
-    removeRecord(recordId: string): Promise<void>
+    /**
+     * 移除记录（记录页删除行）：默认仅移除索引，保留转写与导出文件；
+     * deleteFiles=true 时连带删除本地导出文件与转写正文，返回实际删除数。
+     */
+    removeRecord(recordId: string, deleteFiles?: boolean): Promise<{ removedFiles: number }>
     /** 批量探测源文件存在性（断链徽标；一次 IPC 避免 N 次调用） */
     sourceStatus(paths: string[]): Promise<boolean[]>
     /** 在系统文件管理器中定位源文件（主进程校验路径存在） */

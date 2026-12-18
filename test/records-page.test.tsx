@@ -6,6 +6,7 @@ import { initI18n } from '../src/renderer/src/lib/i18n'
 import type { MaterialEntry, RecordEntry } from '../src/shared/library'
 import type { TranscriptDoc } from '../src/shared/transcript'
 import { useRecordsStore } from '../src/renderer/src/state/records'
+import { useToastStore } from '../src/renderer/src/state/toast'
 import RecordsPage from '../src/renderer/src/modules/records/page'
 
 // 交接帮助函数整体 mock：记录页只关心「传参正确 + opened 后跳转」
@@ -68,7 +69,8 @@ function makeFixtures(): { records: RecordEntry[]; materials: MaterialEntry[] } 
         sourceType: 'text',
         transcriptId: 'rec-3',
         title: 'Solo talk',
-        wordCount: 40
+        wordCount: 40,
+        outputs: ['D:/exports/solo.txt', 'D:/exports/solo.srt']
       }
     ],
     materials: [
@@ -93,7 +95,7 @@ function stubAurora() {
         ...(fixtures.materials.find((material) => material.id === materialId) as MaterialEntry),
         category: category as MaterialEntry['category']
       })),
-      removeRecord: vi.fn(async () => undefined),
+      removeRecord: vi.fn(async () => ({ removedFiles: 0 })),
       revealSource: vi.fn(async () => undefined)
     }
   }
@@ -136,6 +138,7 @@ beforeAll(() => {
 beforeEach(() => {
   stubAurora()
   resetStore()
+  useToastStore.setState({ message: null })
   handoffMock.mockClear()
   handoffMock.mockResolvedValue({ opened: true, mediaLoaded: true })
 })
@@ -211,7 +214,7 @@ describe('RecordsPage 列表', () => {
 })
 
 describe('RecordsPage 操作', () => {
-  it('删除记录：两步确认，取消不调用，确认后 removeRecord + 重新加载', async () => {
+  it('删除记录：两步确认，取消不调用，确认后 removeRecord(deleteFiles=false) + 重新加载 + toast', async () => {
     const aurora = stubAurora()
     const rows = await renderLoaded()
     const row = rows[2]! // rec-3
@@ -224,8 +227,55 @@ describe('RecordsPage 操作', () => {
 
     fireEvent.click(within(row).getByTestId('record-delete'))
     fireEvent.click(within(row).getByTestId('record-delete-confirm'))
-    await waitFor(() => expect(aurora.library.removeRecord).toHaveBeenCalledWith('rec-3'))
+    await waitFor(() =>
+      expect(aurora.library.removeRecord).toHaveBeenCalledWith('rec-3', false)
+    )
     await waitFor(() => expect(aurora.library.list).toHaveBeenCalledTimes(2))
+    expect(useToastStore.getState().message).toBe('已删除记录')
+  })
+
+  it('确认卡勾选「同时删除本地导出文件」：默认不勾，勾选后 removeRecord(deleteFiles=true) 并 toast 清理数', async () => {
+    const aurora = stubAurora()
+    // rec-3 带 2 个 outputs；勾选删除时主进程返回 outputs+transcript 共 3 个文件
+    aurora.library.removeRecord.mockResolvedValueOnce({ removedFiles: 3 })
+    const rows = await renderLoaded()
+    const row = rows[2]! // rec-3
+
+    fireEvent.click(within(row).getByTestId('record-delete'))
+    const checkbox = within(row).getByTestId('record-del-files') as HTMLInputElement
+    expect(checkbox).not.toBeChecked()
+    // 标签携带该记录导出文件数
+    expect(checkbox.closest('label')).toHaveTextContent('同时删除本地导出文件（2 个）')
+
+    fireEvent.click(within(row).getByTestId('record-delete-cancel'))
+    fireEvent.click(within(row).getByTestId('record-delete'))
+    // 取消后再次进入确认态，勾选状态重置为默认不勾
+    expect(within(row).getByTestId('record-del-files')).not.toBeChecked()
+
+    fireEvent.click(within(row).getByTestId('record-del-files'))
+    expect(within(row).getByTestId('record-del-files')).toBeChecked()
+    fireEvent.click(within(row).getByTestId('record-delete-confirm'))
+    await waitFor(() =>
+      expect(aurora.library.removeRecord).toHaveBeenCalledWith('rec-3', true)
+    )
+    await waitFor(() => expect(useToastStore.getState().message).toBe('已删除记录，并清理 3 个本地文件'))
+  })
+
+  it('无 outputs 的旧记录：确认卡仍可勾选，仅清理转写文件（计数为 1）', async () => {
+    const aurora = stubAurora()
+    aurora.library.removeRecord.mockResolvedValueOnce({ removedFiles: 1 })
+    const rows = await renderLoaded()
+    const row = rows[0]! // rec-2（无 outputs）
+
+    fireEvent.click(within(row).getByTestId('record-delete'))
+    const checkbox = within(row).getByTestId('record-del-files') as HTMLInputElement
+    expect(checkbox.closest('label')).toHaveTextContent('同时删除本地导出文件（0 个）')
+    fireEvent.click(checkbox)
+    fireEvent.click(within(row).getByTestId('record-delete-confirm'))
+    await waitFor(() =>
+      expect(aurora.library.removeRecord).toHaveBeenCalledWith('rec-2', true)
+    )
+    await waitFor(() => expect(useToastStore.getState().message).toBe('已删除记录，并清理 1 个本地文件'))
   })
 
   it('分类下拉写材料：setCategory 后同材料多行的下拉同步更新', async () => {

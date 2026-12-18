@@ -246,6 +246,87 @@ describe('LibraryService', () => {
     expect(await svc.listRecords()).toEqual([])
   })
 
+  it('registerResult 持久化 outputs（绝对路径）并可被新实例读取', async () => {
+    const svc = setup()
+    const exportsDir = join(dir, 'exports')
+    const outTxt = join(exportsDir, 'lesson.txt')
+    const outJson = join(exportsDir, 'lesson.json')
+    await mkdir(exportsDir, { recursive: true })
+    await writeFile(outTxt, 'txt', 'utf8')
+    await writeFile(outJson, '{}', 'utf8')
+    const result = await svc.registerResult(input({ outputs: [outTxt, outJson] }))
+    expect(result.record.outputs).toEqual([outTxt, outJson])
+    const raw = JSON.parse(await readFile(join(dir, 'records', 'index.json'), 'utf8'))
+    expect(raw.records[0].outputs).toEqual([outTxt, outJson])
+    // 新实例冷读索引：outputs 通过记录形状校验保留（不被过滤）
+    const svc2 = createLibraryService(dir, { sha256: async (text) => `fp${text.length}` })
+    expect((await svc2.listRecords())[0]!.outputs).toEqual([outTxt, outJson])
+    expect((await svc2.listRecords())[0]!.id).toBe(result.record.id)
+  })
+
+  it('removeRecord 默认（无 deleteFiles）：索引移除但保留 transcripts 与 outputs，removedFiles=0', async () => {
+    const svc = setup()
+    const outTxt = join(dir, 'exports', 'lesson.txt')
+    await mkdir(join(dir, 'exports'), { recursive: true })
+    await writeFile(outTxt, 'txt', 'utf8')
+    const { record } = await svc.registerResult(input({ outputs: [outTxt] }))
+    await expect(svc.removeRecord(record.id)).resolves.toEqual({ removedFiles: 0 })
+    await expect(svc.removeRecord(record.id, { deleteFiles: false })).resolves.toEqual({
+      removedFiles: 0
+    })
+    await access(join(dir, 'records', 'transcripts', `${record.id}.json`))
+    await access(outTxt)
+    expect(await svc.listRecords()).toEqual([])
+    // 幂等：未知 id 同样成功且不发生删除
+    await expect(svc.removeRecord('missing', { deleteFiles: true })).resolves.toEqual({
+      removedFiles: 0
+    })
+  })
+
+  it('removeRecord deleteFiles=true：删除 outputs 与 transcripts，removedFiles 含两者', async () => {
+    const svc = setup()
+    const exportsDir = join(dir, 'exports')
+    const outTxt = join(exportsDir, 'lesson.txt')
+    const outSrt = join(exportsDir, 'lesson.srt')
+    await mkdir(exportsDir, { recursive: true })
+    await writeFile(outTxt, 'txt', 'utf8')
+    await writeFile(outSrt, 'srt', 'utf8')
+    const { record } = await svc.registerResult(input({ outputs: [outTxt, outSrt] }))
+    await expect(svc.removeRecord(record.id, { deleteFiles: true })).resolves.toEqual({
+      removedFiles: 3
+    })
+    await expect(access(outTxt)).rejects.toThrow()
+    await expect(access(outSrt)).rejects.toThrow()
+    await expect(access(join(dir, 'records', 'transcripts', `${record.id}.json`))).rejects.toThrow()
+    expect(await svc.listRecords()).toEqual([])
+  })
+
+  it('removeRecord deleteFiles=true：缺失的 output/transcript 文件容忍，只计实际删除数', async () => {
+    const svc = setup()
+    const existing = join(dir, 'exports', 'lesson.txt')
+    await mkdir(join(dir, 'exports'), { recursive: true })
+    await writeFile(existing, 'txt', 'utf8')
+    const { record } = await svc.registerResult(
+      input({ outputs: [existing, join(dir, 'exports', 'gone.srt')] })
+    )
+    // 先删掉 transcript，模拟文件已被手动清理
+    await rm(join(dir, 'records', 'transcripts', `${record.id}.json`), { force: true })
+    await expect(svc.removeRecord(record.id, { deleteFiles: true })).resolves.toEqual({
+      removedFiles: 1
+    })
+    await expect(access(existing)).rejects.toThrow()
+  })
+
+  it('removeRecord deleteFiles=true：旧记录无 outputs 字段时仅删 transcript（兼容）', async () => {
+    const svc = setup()
+    const { record } = await svc.registerResult(input())
+    expect(record.outputs).toBeUndefined()
+    await expect(svc.removeRecord(record.id, { deleteFiles: true })).resolves.toEqual({
+      removedFiles: 1
+    })
+    await expect(access(join(dir, 'records', 'transcripts', `${record.id}.json`))).rejects.toThrow()
+  })
+
   it('updateTranscript 覆盖转写并更新词数', async () => {
     const svc = setup()
     const { record } = await svc.registerResult(input())

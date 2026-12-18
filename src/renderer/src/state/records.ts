@@ -88,7 +88,8 @@ export interface RecordsState {
   load(): Promise<void>
   setSearch(value: string): void
   setCategory(materialId: string, category: MaterialCategory): Promise<void>
-  removeRecord(recordId: string): Promise<void>
+  /** 删除记录；deleteFiles=true 时连带清理本地导出文件与转写正文。失败返回 null */
+  removeRecord(recordId: string, deleteFiles?: boolean): Promise<{ removedFiles: number } | null>
   clearError(): void
 }
 
@@ -163,14 +164,16 @@ export const useRecordsStore = create<RecordsState>((set, get) => {
       }
     },
 
-    async removeRecord(recordId) {
+    async removeRecord(recordId, deleteFiles = false) {
+      let result: { removedFiles: number }
       try {
-        await window.aurora.library.removeRecord(recordId)
+        result = await window.aurora.library.removeRecord(recordId, deleteFiles)
       } catch (err) {
         set({ error: errorMessage(err) })
-        return
+        return null
       }
       await get().load()
+      return result
     },
 
     clearError() {

@@ -24,7 +24,7 @@ import { writeOutputs } from './writers'
 
 /**
  * 识别队列服务（Plan 3 T5）：单并发 FIFO，串联 预处理 → provider 识别 → 后处理 →
- * 指纹入库 → 输出写出，并向订阅者/注入的 emit 推送 JobEvent。
+ * 输出写出 → 指纹入库（写出路径随记录持久化，Plan 6 T5），并向订阅者/注入的 emit 推送 JobEvent。
  *
  * 关键裁定：
  * - stt 预处理由本服务自行 spawn `ffmpeg -vn -ac 1 -ar 16000 -f wav`（不经过 MediaService），
@@ -371,6 +371,14 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
       const mediaHash = await hashFile(path)
       // 写阶段取消守卫：哈希不可中断，完成后再入库会导致已取消任务落库/写出
       if (isCanceled(item)) throw new Error('canceled')
+      // Plan 6 T5：先写导出文件，再把写出路径随入库持久化（删除记录时可连带清理）
+      const outputs = await writeOutputs(
+        deps.exportsDir,
+        stripExtension(path),
+        processed,
+        options.outputs
+      )
+      if (isCanceled(item)) throw new Error('canceled')
       const registered = await deps.library.registerResult({
         sourcePath: path,
         sourceType: sourceTypeOf(backend, path),
@@ -380,14 +388,9 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
         language:
           options.language.length > 0 ? options.language : (processed.language ?? 'auto'),
         durationMs: docDurationMs(processed),
-        titleHint: stripExtension(path)
+        titleHint: stripExtension(path),
+        outputs
       })
-      const outputs = await writeOutputs(
-        deps.exportsDir,
-        stripExtension(path),
-        processed,
-        options.outputs
-      )
       publish({ jobId, phase: 'write', progress: 1 })
 
       publish({

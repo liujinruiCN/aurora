@@ -133,7 +133,7 @@ const enUS = {
         swNormalize: 'Text normalization',
         swWordSplit: 'Word-level split (one word per segment)',
         wordSplitHint:
-          'Natural sentences are used by default; leave off unless you need a per-word highlight timeline'
+          'Natural sentences are used by default; word-level highlighting only needs timestamps from natural segments — per-word segments are not required'
       },
       backend: {
         auto: 'Auto',
@@ -205,6 +205,9 @@ const enUS = {
       remove: 'Delete',
       confirmRemove: 'Confirm',
       cancelRemove: 'Cancel',
+      deleteFiles: 'Also delete local exported files ({{count}})',
+      deleted: 'Record deleted',
+      deletedWithFiles: 'Record deleted — cleaned up {{count}} local file(s)',
       reveal: 'Reveal',
       categoryLabel: 'Category',
       categoryLessonN: 'Lesson {{n}}',

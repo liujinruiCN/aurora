@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type {
   MaterialCategory,
@@ -52,8 +52,12 @@ export interface LibraryService {
   getTranscript(recordId: string): Promise<TranscriptDoc | null>
   setCategory(materialId: string, category: MaterialCategory): Promise<MaterialEntry>
   relinkActive(materialId: string, recordId: string): Promise<MaterialEntry>
-  /** 仅从索引移除记录，不删除 transcripts 文件（Plan 4 清理策略） */
-  removeRecord(id: string): Promise<void>
+  /**
+   * 移除记录（Plan 6 T5）：默认仅从索引移除，保留转写文件与导出文件；
+   * `deleteFiles: true` 时连带删除记录 outputs 与 `transcripts/<transcriptId>.json`
+   * （文件缺失容忍），返回实际删除的文件数。
+   */
+  removeRecord(id: string, opts?: { deleteFiles?: boolean }): Promise<{ removedFiles: number }>
   /** 覆盖写转写正文并同步词数（结果面板段落编辑，Plan 3 T8） */
   updateTranscript(recordId: string, doc: TranscriptDoc): Promise<RecordEntry>
 }
@@ -98,9 +102,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** outputs 可选：缺失（旧记录）或字符串数组（新写入）均合法 */
+function isOutputsField(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) && value.every((item) => typeof item === 'string'))
+  )
+}
+
 function isRecordEntry(value: unknown): value is RecordEntry {
   if (!isRecord(value)) return false
   return (
+    isOutputsField(value['outputs']) &&
     typeof value['id'] === 'string' &&
     typeof value['materialId'] === 'string' &&
     typeof value['createdAt'] === 'string' &&
@@ -238,6 +251,8 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
       const fingerprint = await textFingerprint(joined, sha256)
       const id = idGen()
       const title = input.titleHint?.trim() || stripExtension(input.sourcePath)
+      const outputs =
+        input.outputs !== undefined && input.outputs.length > 0 ? [...input.outputs] : undefined
       const record: RecordEntry = {
         id,
         materialId: fingerprint,
@@ -252,7 +267,8 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
         wordCount: countWords(input.doc),
         transcriptId: id,
         status: 'ready',
-        title
+        title,
+        ...(outputs === undefined ? {} : { outputs })
       }
       await writeTranscript(id, input.doc)
       const index = await load()
@@ -277,7 +293,10 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
   }
 
   async function listRecords(): Promise<RecordEntry[]> {
-    return (await load()).records.map((record) => ({ ...record }))
+    return (await load()).records.map((record) => ({
+      ...record,
+      ...(record.outputs === undefined ? {} : { outputs: [...record.outputs] })
+    }))
   }
 
   async function getTranscript(recordId: string): Promise<TranscriptDoc | null> {
@@ -327,12 +346,30 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
     })
   }
 
-  function removeRecord(id: string): Promise<void> {
+  /** 尽力删除单个文件并返回是否实际删除（缺失/被占用均容忍，不阻断记录移除） */
+  async function removeFileIfExists(path: string): Promise<boolean> {
+    try {
+      await access(path)
+    } catch {
+      return false
+    }
+    try {
+      await rm(path, { force: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function removeRecord(
+    id: string,
+    opts: { deleteFiles?: boolean } = {}
+  ): Promise<{ removedFiles: number }> {
     return exclusive(async () => {
       const index = await load()
       const removed = index.records.find((record) => record.id === id)
       // 幂等：未知 id 静默返回
-      if (!removed) return
+      if (!removed) return { removedFiles: 0 }
       const records = index.records.filter((record) => record.id !== id)
       // 被删记录若是材料活动记录，重指向同材料剩余最新记录（追加序即时间序）；
       // 若该材料已无记录，材料保留且 activeRecordId 悬空（由 Plan 4 清理策略处理）。
@@ -343,6 +380,18 @@ export function createLibraryService(baseDir: string, deps: LibraryDeps = {}): L
           : material
       )
       await persist({ version: 1, materials, records })
+      if (opts.deleteFiles !== true) return { removedFiles: 0 }
+      // Plan 6 T5：deleteFiles=true = 删除本次识别生成的本地文件——
+      // 导出 outputs（若记录带）+ 转写索引正文；transcript 与 outputs 分开计数，
+      // 仅统计实际存在的文件（缺失/被占用容忍）。
+      let removedFiles = 0
+      for (const output of removed.outputs ?? []) {
+        if (await removeFileIfExists(output)) removedFiles += 1
+      }
+      if (await removeFileIfExists(join(transcriptsDir, `${removed.transcriptId}.json`))) {
+        removedFiles += 1
+      }
+      return { removedFiles }
     })
   }
 

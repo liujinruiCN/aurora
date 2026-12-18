@@ -76,7 +76,8 @@ const api: AuroraApi = {
     getTranscript: (recordId) => ipcRenderer.invoke(IPC.libraryGetTranscript, { recordId }),
     setCategory: (materialId, category) =>
       ipcRenderer.invoke(IPC.librarySetCategory, { materialId, category }),
-    removeRecord: (recordId) => ipcRenderer.invoke(IPC.libraryRemoveRecord, { recordId }),
+    removeRecord: (recordId, deleteFiles) =>
+      ipcRenderer.invoke(IPC.libraryRemoveRecord, { recordId, deleteFiles }),
     sourceStatus: (paths) => ipcRenderer.invoke(IPC.librarySourceStatus, { paths }),
     revealSource: (path) => ipcRenderer.invoke(IPC.libraryRevealSource, { path })
   },

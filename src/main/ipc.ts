@@ -363,9 +363,14 @@ export function bindLibraryQueries(ipc: IpcHandleLike, deps: LibraryQueryDeps): 
     if (!isMaterialCategory(category)) throw new Error('invalid category')
     return deps.library.setCategory(materialId, category)
   })
-  ipc.handle(IPC.libraryRemoveRecord, async (_event, payload) => {
+  ipc.handle(IPC.libraryRemoveRecord, (_event, payload) => {
     const recordId = readIdField(payload, 'recordId', 'record id')
-    await deps.library.removeRecord(recordId)
+    // Plan 6 T5：deleteFiles 可选布尔（缺省 false）；非布尔值在边界拒绝
+    const deleteFiles = ((payload ?? {}) as { deleteFiles?: unknown }).deleteFiles
+    if (deleteFiles !== undefined && typeof deleteFiles !== 'boolean') {
+      throw new Error('invalid deleteFiles')
+    }
+    return deps.library.removeRecord(recordId, { deleteFiles: deleteFiles === true })
   })
   ipc.handle(IPC.librarySourceStatus, (_event, payload) => {
     const paths = ((payload ?? {}) as { paths?: unknown }).paths

@@ -318,6 +318,15 @@ describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () 
       ])
 
       expect(await h.library.listRecords()).toHaveLength(1)
+      // Plan 6 T5：写出路径随 registerResult 持久化到索引记录（删除记录时可连带清理）
+      expect(done.record?.outputs).toEqual([
+        join(h.exportsDir, 'sine.txt'),
+        join(h.exportsDir, 'sine.json')
+      ])
+      expect((await h.library.listRecords())[0]!.outputs).toEqual([
+        join(h.exportsDir, 'sine.txt'),
+        join(h.exportsDir, 'sine.json')
+      ])
       expect(await h.library.getTranscript(done.record!.id)).toEqual(sttDoc)
       expect(await readFile(join(h.exportsDir, 'sine.txt'), 'utf8')).toBe('Sine wave.\n')
 
@@ -895,6 +904,62 @@ describe('wordSplit post-split (service level)', () => {
       await readFile(join(h.exportsDir, 'word-split.json'), 'utf8')
     ) as TranscriptDoc
     expect(exported.segments).toHaveLength(4)
+  })
+
+  it('punctuation+normalizeText+markUncertain 全开 + wordSplit=true：句末标点先落自然句末词再随拆词保留（顺序锁定）', async () => {
+    const h = harness(base)
+    const doc: TranscriptDoc = {
+      version: 1,
+      segments: [
+        {
+          text: 'hｅｌｌｏ　ｗｏｒｌｄ',
+          start: 0,
+          end: 1,
+          words: [
+            { text: 'ｈｅｌｌｏ', start: 0, end: 0.4, conf: 0.3 },
+            { text: 'ｗｏｒｌｄ', start: 0.4, end: 1, conf: 0.9 }
+          ]
+        }
+      ]
+    }
+    const text = fakeProvider('text', 'Fake Text', async () => doc)
+    const svc = h.create({ text })
+    const file = join(base, 'full-pipeline.txt')
+    await writeFile(file, 'body\n', 'utf8')
+    const { jobId } = await svc.enqueue({
+      path: file,
+      options: recognitionOptions({
+        engine: 'text',
+        punctuation: true,
+        normalizeText: true,
+        markUncertain: true,
+        wordSplit: true,
+        outputs: ['json']
+      })
+    })
+    const done = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'done',
+      'full pipeline done'
+    )
+    // 后处理顺序 punctuation → normalize → uncertain → wordSplit：标点在自然句上补，
+    // 因此只有自然句末词带句末标点（拆词后即最后一段），而不是每个词都带；
+    // 全角词文本由 normalizeText 只折段文本（words 原样，既有 Ruling），故保留全角形态。
+    const texts = done.doc!.segments.map((segment) => segment.text)
+    expect(texts).toEqual(['ｈｅｌｌｏ', 'ｗｏｒｌｄ.'])
+    expect(done.doc!.segments.every((segment) => segment.words.length === 1)).toBe(true)
+    expect(done.doc!.segments[0]!.words[0]!.uncertain).toBe(true)
+    expect(done.doc!.segments[1]!.words[0]!.uncertain).toBeUndefined()
+    expect(done.record!.wordCount).toBe(2)
+
+    // 入库与 json 导出均为拆词后的正文（uncertain/句末标点保留）
+    const stored = await h.library.getTranscript(done.record!.id)
+    expect(stored!.segments.map((segment) => segment.text)).toEqual(['ｈｅｌｌｏ', 'ｗｏｒｌｄ.'])
+    expect(stored!.segments[0]!.words[0]!.uncertain).toBe(true)
+    const exported = JSON.parse(
+      await readFile(join(h.exportsDir, 'full-pipeline.json'), 'utf8')
+    ) as TranscriptDoc
+    expect(exported.segments.map((segment) => segment.text)).toEqual(['ｈｅｌｌｏ', 'ｗｏｒｌｄ.'])
+    expect(done.record!.outputs).toEqual([join(h.exportsDir, 'full-pipeline.json')])
   })
 
   it('wordSplit=false / 缺省 → 自然句段原样保留', async () => {

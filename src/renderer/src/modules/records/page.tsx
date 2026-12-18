@@ -11,6 +11,7 @@ import { Card } from '../../components/ui/card'
 import { handoffToTeleprompter } from '../../lib/handoff'
 import { formatTime } from '../../lib/playback/format'
 import { usePlayerStore } from '../../state/player'
+import { useToastStore } from '../../state/toast'
 import {
   buildRows,
   filterRows,
@@ -45,11 +46,14 @@ interface RowItemProps {
   row: RecordRow
   busy: boolean
   deleting: boolean
+  /** 确认卡「同时删除本地导出文件」勾选态（仅 deleting 时有意义） */
+  deleteFiles: boolean
   revealable: boolean
   onEnter: () => void
   onDeleteStart: () => void
   onDeleteCancel: () => void
   onDeleteConfirm: () => void
+  onDeleteFilesChange: (checked: boolean) => void
   onCategory: (category: MaterialCategory) => void
   onReveal: () => void
 }
@@ -59,11 +63,13 @@ function RecordRowItem({
   row,
   busy,
   deleting,
+  deleteFiles,
   revealable,
   onEnter,
   onDeleteStart,
   onDeleteCancel,
   onDeleteConfirm,
+  onDeleteFilesChange,
   onCategory,
   onReveal
 }: RowItemProps): React.JSX.Element {
@@ -145,6 +151,16 @@ function RecordRowItem({
           )}
           {deleting ? (
             <>
+              <label className="flex items-center gap-1.5 text-[11px] text-secondary">
+                <input
+                  data-testid="record-del-files"
+                  type="checkbox"
+                  checked={deleteFiles}
+                  onChange={(event) => onDeleteFilesChange(event.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                {t('records.deleteFiles', { count: record.outputs?.length ?? 0 })}
+              </label>
               <Button
                 data-testid="record-delete-confirm"
                 variant="subtle"
@@ -215,8 +231,10 @@ export default function RecordsPage(): React.JSX.Element {
   /** 进入失败（正文缺失/交接异常）的内联提示；与 store 错误共用一条错误栏 */
   const [enterError, setEnterError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
-  /** 两段式删除：非 null 时该行显示确认/取消 */
+  /** 两段式删除：非 null 时该行显示确认卡（含连带文件 checkbox，默认不勾） */
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  /** 确认卡「同时删除本地导出文件」勾选态（Plan 6 T5）；每次进入确认态重置 */
+  const [deleteFiles, setDeleteFiles] = useState(false)
 
   useEffect(() => {
     void load()
@@ -254,9 +272,29 @@ export default function RecordsPage(): React.JSX.Element {
     }
   }
 
-  const confirmDelete = async (recordId: string): Promise<void> => {
+  const startDelete = (recordId: string): void => {
+    setPendingDelete(recordId)
+    setDeleteFiles(false)
+  }
+
+  const cancelDelete = (): void => {
     setPendingDelete(null)
-    await removeRecord(recordId)
+    setDeleteFiles(false)
+  }
+
+  const confirmDelete = async (recordId: string): Promise<void> => {
+    const withFiles = deleteFiles
+    setPendingDelete(null)
+    setDeleteFiles(false)
+    const result = await removeRecord(recordId, withFiles)
+    if (result === null) return
+    useToastStore
+      .getState()
+      .show(
+        withFiles && result.removedFiles > 0
+          ? t('records.deletedWithFiles', { count: result.removedFiles })
+          : t('records.deleted')
+      )
   }
 
   const inputClass =
@@ -324,11 +362,13 @@ export default function RecordsPage(): React.JSX.Element {
                 row={row}
                 busy={busyId !== null}
                 deleting={pendingDelete === row.record.id}
+                deleteFiles={deleteFiles}
                 revealable={sourceExists[row.record.sourcePath] === true}
                 onEnter={() => void enter(row.record)}
-                onDeleteStart={() => setPendingDelete(row.record.id)}
-                onDeleteCancel={() => setPendingDelete(null)}
+                onDeleteStart={() => startDelete(row.record.id)}
+                onDeleteCancel={cancelDelete}
                 onDeleteConfirm={() => void confirmDelete(row.record.id)}
+                onDeleteFilesChange={setDeleteFiles}
                 onCategory={(category) => void setCategory(row.record.materialId, category)}
                 onReveal={() => void reveal(row.record)}
               />
