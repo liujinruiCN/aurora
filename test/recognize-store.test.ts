@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuroraApi } from '../src/shared/ipc'
-import type { JobEvent } from '../src/shared/recognition'
+import type { EnginesPayload, JobEvent } from '../src/shared/recognition'
 
 type Listener = (event: JobEvent) => void
 
@@ -14,13 +14,16 @@ function makeFakeAurora() {
     recognition: {
       start: vi.fn(async (_input: { path: string }) => ({ jobId: 'job-1' })),
       cancel: vi.fn(async (_jobId: string) => undefined),
-      engines: vi.fn(async () => [
-        { id: 'whisper-base' as const, label: 'Whisper base', available: true },
-        { id: 'sensevoice' as const, label: 'SenseVoice', available: true, approxTimeline: true },
-        { id: 'paraformer-zh' as const, label: 'Paraformer zh', available: true },
-        { id: 'text' as const, label: 'Text import', available: true },
-        { id: 'ocr' as const, label: 'OCR', available: false, reason: 'missing language packs' }
-      ]),
+      engines: vi.fn(async (): Promise<EnginesPayload> => ({
+        engines: [
+          { id: 'whisper-base' as const, label: 'Whisper base', available: true },
+          { id: 'sensevoice' as const, label: 'SenseVoice', available: true, approxTimeline: true },
+          { id: 'paraformer-zh' as const, label: 'Paraformer zh', available: true },
+          { id: 'text' as const, label: 'Text import', available: true },
+          { id: 'ocr' as const, label: 'OCR', available: false, reason: 'missing language packs' }
+        ],
+        diarization: { available: true }
+      })),
       onEvent: vi.fn((cb: Listener) => {
         listeners.push(cb)
         return () => {
@@ -133,6 +136,36 @@ describe('useRecognizeStore', () => {
     })
     // text：非模型引擎不带 modelPresent
     expect(engines.find((e) => e.id === 'text')?.modelPresent).toBeUndefined()
+  })
+
+  it('Ruling U6：模型就绪时 diarize 默认开；手动关闭后本会话不再被覆盖', async () => {
+    const { useRecognizeStore } = await loadStore(fake)
+    await useRecognizeStore.getState().init()
+    expect(useRecognizeStore.getState().diarization).toEqual({ available: true })
+    expect(useRecognizeStore.getState().options.diarize).toBe(true)
+    expect(useRecognizeStore.getState().diarizeTouched).toBe(false)
+
+    useRecognizeStore.getState().setDiarize(false)
+    expect(useRecognizeStore.getState().diarizeTouched).toBe(true)
+    expect(useRecognizeStore.getState().options.diarize).toBe(false)
+
+    // 再次加载引擎（模型仍就绪）也不覆盖用户选择
+    await useRecognizeStore.getState().loadEngines()
+    expect(useRecognizeStore.getState().options.diarize).toBe(false)
+  })
+
+  it('模型未就绪：diarize 保持关（availability false 透传）', async () => {
+    const { useRecognizeStore } = await loadStore(fake)
+    fake.aurora.recognition.engines.mockResolvedValueOnce({
+      engines: [{ id: 'whisper-base' as const, label: 'Whisper base', available: true }],
+      diarization: { available: false, reason: 'diarization models missing' }
+    })
+    await useRecognizeStore.getState().init()
+    expect(useRecognizeStore.getState().diarization).toEqual({
+      available: false,
+      reason: 'diarization models missing'
+    })
+    expect(useRecognizeStore.getState().options.diarize).toBe(false)
   })
 
   it('任务事件按 phases 映射 job；done → result + success toast；取消 → info toast', async () => {

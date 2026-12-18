@@ -11,11 +11,16 @@ function formatTimestamp(seconds: number, decimalMark: ',' | '.'): string {
   return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(secs, 2)}${decimalMark}${pad(ms, 3)}`
 }
 
+/** 段文本前缀：speaker 存在时加 `[说话人 N] `（Plan 6 T4；SRT/VTT 共用） */
+function prefixedText(segment: { text: string; speaker?: number }): string {
+  return segment.speaker === undefined ? segment.text : `[说话人 ${segment.speaker}] ${segment.text}`
+}
+
 function formatCues(doc: TranscriptDoc, decimalMark: ',' | '.', withIndex: boolean): string[] {
   return doc.segments.map((segment, index) => {
     const timing = `${formatTimestamp(segment.start, decimalMark)} --> ${formatTimestamp(segment.end, decimalMark)}`
     const head = withIndex ? `${index + 1}\n${timing}` : timing
-    return `${head}\n${segment.text}`
+    return `${head}\n${prefixedText(segment)}`
   })
 }
 

@@ -128,7 +128,10 @@ function stubAurora() {
     },
     recognition: {
       revealOutputs: vi.fn(async () => undefined),
-      engines: vi.fn(async () => []),
+      engines: vi.fn(async () => ({
+        engines: [],
+        diarization: { available: false }
+      })),
       onEvent: vi.fn(() => () => undefined)
     },
     models: { list: vi.fn(async () => []) },
@@ -213,6 +216,23 @@ beforeEach(() => {
 })
 
 describe('ResultPanel 渲染', () => {
+  it('Plan 6 T4：speaker 段显示「说话人 N」chip；无标记段不渲染', () => {
+    const doc = makeDoc()
+    doc.segments[0]!.speaker = 1
+    doc.segments[1]!.speaker = 2
+    setResult({ doc })
+    renderPanel()
+    const chips = screen.getAllByTestId('segment-speaker')
+    expect(chips).toHaveLength(2)
+    expect(chips[0]).toHaveTextContent('说话人 1')
+    expect(chips[1]).toHaveTextContent('说话人 2')
+  })
+
+  it('无 speaker 标记：不渲染说话人 chip', () => {
+    renderPanel()
+    expect(screen.queryAllByTestId('segment-speaker')).toHaveLength(0)
+  })
+
   it('段落（时间+文本）、uncertain 词高亮、指纹短码、材料徽标与输出列表', () => {
     renderPanel()
     expect(screen.getByTestId('result-panel')).toBeInTheDocument()

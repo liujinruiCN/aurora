@@ -1,7 +1,7 @@
 import type { ActivitySummary } from './activity'
 import type { MediaInfo, PcmResult, PeaksResult } from './media'
 import type { PracticeRecord, PracticeReportInput } from './practice'
-import type { EngineStatus, JobEvent, RecognitionStartInput } from './recognition'
+import type { EnginesPayload, JobEvent, RecognitionStartInput } from './recognition'
 import type { AppSettings, DeepPartial } from './settings'
 import type { MaterialCategory, LibrarySnapshot, MaterialEntry, RecordEntry } from './library'
 import type { ModelId, ModelProgressEvent, ModelStatus } from './models'
@@ -132,8 +132,8 @@ export interface AuroraApi {
     start(input: RecognitionStartInput): Promise<{ jobId: string }>
     /** 取消当前运行或排队中的任务（事件流会收到 error(canceled)） */
     cancel(jobId: string): Promise<void>
-    /** 引擎可用性列表（含 OCR 语言包缺失等原因） */
-    engines(): Promise<EngineStatus[]>
+    /** 引擎可用性 + 说话人分离可用性（Plan 6 T4：diarization 默认开的前提） */
+    engines(): Promise<EnginesPayload>
     /** 在系统文件管理器中定位输出文件（主进程校验路径存在） */
     revealOutputs(path: string): Promise<void>
     /** 订阅识别事件广播，返回退订函数 */

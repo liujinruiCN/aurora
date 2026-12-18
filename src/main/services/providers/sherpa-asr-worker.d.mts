@@ -26,3 +26,17 @@ export declare function buildSherpaAsrConfig(opts: {
   language: string
   sampleRate?: number
 }): Record<string, unknown>
+
+/** diarization 默认聚类阈值（worker 与客户端同值） */
+export declare const DIARIZATION_DEFAULT_THRESHOLD: number
+
+/**
+ * 构造 OfflineSpeakerDiarization config（Plan 6 T4；字段名以
+ * sherpa-onnx-node/types.js 为准：segmentation.pyannote.model / embedding.model /
+ * clustering.{numClusters, threshold}）。
+ */
+export declare function buildDiarizationConfig(opts: {
+  segmentationModel: string
+  embeddingModel: string
+  threshold?: number
+}): Record<string, unknown>

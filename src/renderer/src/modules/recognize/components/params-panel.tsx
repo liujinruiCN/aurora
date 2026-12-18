@@ -31,9 +31,11 @@ export function ParamsPanel(): React.JSX.Element {
   const navigate = useNavigate()
   const options = useRecognizeStore((state) => state.options)
   const engines = useRecognizeStore((state) => state.engines)
+  const diarization = useRecognizeStore((state) => state.diarization)
   const file = useRecognizeStore((state) => state.file)
   const job = useRecognizeStore((state) => state.job)
   const patchOptions = useRecognizeStore((state) => state.patchOptions)
+  const setDiarize = useRecognizeStore((state) => state.setDiarize)
   const start = useRecognizeStore((state) => state.start)
   const cancel = useRecognizeStore((state) => state.cancel)
 
@@ -187,23 +189,32 @@ export function ParamsPanel(): React.JSX.Element {
       </fieldset>
 
       <div className="flex flex-col gap-2 border-t border-line pt-3">
+        {/* Plan 6 T4 / issue #9：说话人分离（模型就绪才可开启；默认开，Ruling U6） */}
         <label
-          className="flex items-center justify-between gap-2 text-xs text-secondary opacity-60"
-          title={t('recognize.options.diarizeHint')}
+          className={`flex items-center justify-between gap-2 text-xs text-secondary ${
+            diarization.available ? '' : 'opacity-60'
+          }`}
+          title={
+            diarization.available
+              ? t('recognize.options.diarizeHint')
+              : t('recognize.options.diarizeUnavailable')
+          }
         >
           <span className="flex items-center gap-1.5">
             <input
               data-testid="opt-diarize"
               type="checkbox"
               checked={options.diarize}
-              disabled
-              readOnly
+              disabled={!diarization.available}
+              onChange={(event) => setDiarize(event.target.checked)}
               className="accent-[var(--accent)]"
             />
             {t('recognize.options.swDiarize')}
           </span>
           <span data-testid="opt-diarize-hint" className="text-right text-[10px] text-faint">
-            {t('recognize.options.diarizeHint')}
+            {diarization.available
+              ? t('recognize.options.diarizeHint')
+              : t('recognize.options.diarizeUnavailable')}
           </span>
         </label>
         {SWITCHES.map(({ key, testid, labelKey }) => (

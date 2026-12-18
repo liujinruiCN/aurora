@@ -35,6 +35,7 @@ function parseSec(raw: string): number | null {
  * 段落级编辑（Ruling Q6：词级编辑在提词器）：
  * - 文本改动 → 词级时间失效置空，送入提词器时由 openTranscript 重新内插；
  * - 仅改起止 → 已有词按原相对位置比例重映射到新区间（uncertain 等标记保留）；
+ * - speaker（Plan 6 T4）随段保留；
  * - 无变化返回原 segment（调用方不写库）。
  */
 function editSegment(
@@ -58,7 +59,9 @@ function editSegment(
       end: oldSpan > 0 ? start + ((word.end - segment.start) / oldSpan) * newSpan : start
     }))
   }
-  return { text, start, end, words }
+  return segment.speaker === undefined
+    ? { text, start, end, words }
+    : { text, start, end, words, speaker: segment.speaker }
 }
 
 /** 应用一次段落编辑；无实际变化返回 null（不触发写库）。 */
@@ -368,6 +371,12 @@ export function ResultPanel(): React.JSX.Element | null {
                   data-testid="result-segment"
                   className="flex items-start gap-3 rounded-[var(--radius-md)] border border-line/60 bg-surface-2/40 px-3 py-2"
                 >
+                  {/* Plan 6 T4：说话人 chip（1 起；无标记不渲染） */}
+                  {segment.speaker !== undefined && (
+                    <Badge data-testid="segment-speaker" tone="neutral" className="mt-0.5 shrink-0">
+                      {t('recognize.speakerChip', { n: segment.speaker })}
+                    </Badge>
+                  )}
                   <span className="mt-0.5 shrink-0 font-mono text-[11px] tabular-nums text-faint">
                     {formatTime(segment.start)} – {formatTime(segment.end)}
                   </span>

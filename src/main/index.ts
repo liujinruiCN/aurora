@@ -31,6 +31,7 @@ import { createModelManager } from './services/models'
 import { createPracticeService } from './services/practice'
 import { createOcrProvider } from './services/providers/ocr'
 import { createSherpaAsrProvider } from './services/providers/sherpa-asr'
+import { createSherpaDiarizer } from './services/providers/sherpa-diarize'
 import { createTextProvider } from './services/providers/text'
 import { createSapiProvider } from './services/providers/tts-sapi'
 import { createSherpaProvider } from './services/providers/tts-sherpa'
@@ -194,6 +195,9 @@ if (!app.requestSingleInstanceLock()) {
       exportsDir,
       tmpDir: join(cacheDir, 'recognition'),
       ffmpegBin: join(binsDir, 'ffmpeg.exe'),
+      // 说话人分离（Plan 6 T4，Ruling U4）：stt 成功后可选步骤；模型缺失时
+      // availability=false（engines payload），任务静默跳过、不影响识别。
+      diarizer: createSherpaDiarizer({ modelsDir }),
       emit: (event) => {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.send(IPC.recognitionEvent, event)

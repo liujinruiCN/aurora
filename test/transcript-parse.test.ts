@@ -68,6 +68,30 @@ describe('parseJson', () => {
       )
     ).toThrow('invalid transcript json')
   })
+
+  it('保留段级 speaker（1 起整数；非法值拒绝）', () => {
+    const ok = parseJson(
+      JSON.stringify({
+        version: 1,
+        segments: [
+          { text: 'a', start: 0, end: 1, words: [], speaker: 1 },
+          { text: 'b', start: 1, end: 2, words: [] }
+        ]
+      })
+    )
+    expect(ok.segments[0]!.speaker).toBe(1)
+    expect('speaker' in ok.segments[1]!).toBe(false)
+    for (const speaker of [0, -1, 1.5, '1', null]) {
+      expect(() =>
+        parseJson(
+          JSON.stringify({
+            version: 1,
+            segments: [{ text: 'a', start: 0, end: 1, words: [], speaker }]
+          })
+        )
+      ).toThrow('invalid transcript json')
+    }
+  })
 })
 
 describe('interpolateWords', () => {

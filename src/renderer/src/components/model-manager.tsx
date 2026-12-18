@@ -16,13 +16,16 @@ const NAME_KEYS: Record<ModelId, string> = {
   'whisper-base': 'settings.modelWhisperBase',
   'tts-melo': 'settings.modelTtsMelo',
   sensevoice: 'settings.modelSensevoice',
-  'paraformer-zh': 'settings.modelParaformerZh'
+  'paraformer-zh': 'settings.modelParaformerZh',
+  'diarize-seg': 'settings.modelDiarizeSeg',
+  'speaker-embed': 'settings.modelSpeakerEmbed'
 }
 
 const KIND_KEYS: Record<ModelStatus['kind'], string> = {
   whisper: 'settings.kindWhisper',
   tts: 'settings.kindTts',
-  asr: 'settings.kindAsr'
+  asr: 'settings.kindAsr',
+  diarize: 'settings.kindDiarize'
 }
 
 interface DownloadState {

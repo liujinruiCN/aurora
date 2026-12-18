@@ -78,15 +78,17 @@ function sha256Hex(buf: Buffer): string {
 }
 
 describe('MODEL_CATALOG', () => {
-  it('包含四个模型且字段齐全、sha256 为 64 hex 或 bootstrap 哨兵', () => {
+  it('包含六个模型且字段齐全、sha256 为 64 hex 或 bootstrap 哨兵', () => {
     expect(MODEL_CATALOG.map((m) => m.id)).toEqual([
       'whisper-base',
       'tts-melo',
       'sensevoice',
-      'paraformer-zh'
+      'paraformer-zh',
+      'diarize-seg',
+      'speaker-embed'
     ])
     for (const m of MODEL_CATALOG) {
-      expect(['whisper', 'tts', 'asr']).toContain(m.kind)
+      expect(['whisper', 'tts', 'asr', 'diarize']).toContain(m.kind)
       expect(m.fileName.length).toBeGreaterThan(0)
       expect(m.fileName).not.toMatch(/[\\/]/)
       expect(m.urls.length).toBeGreaterThanOrEqual(1)
@@ -101,6 +103,7 @@ describe('MODEL_CATALOG', () => {
       kind: 'tts',
       fileName: 'model.onnx',
       dirName: 'tts-zh',
+      archive: true,
       bytes: 167006755
     })
     expect(melo?.urls).toEqual([
@@ -115,6 +118,25 @@ describe('MODEL_CATALOG', () => {
     expect(asr.map((m) => m.dirName)).toEqual(['sensevoice', 'paraformer-zh'])
     expect(MODEL_CATALOG.find((m) => m.id === 'paraformer-zh')?.optional).toBe(true)
     expect(MODEL_CATALOG.find((m) => m.id === 'sensevoice')?.optional).toBeUndefined()
+    // Plan 6 T4：说话人分离资产（pyannote 分段归档 + CAM++ 嵌入单文件落目录）
+    const seg = MODEL_CATALOG.find((m) => m.id === 'diarize-seg')
+    expect(seg).toMatchObject({
+      kind: 'diarize',
+      fileName: 'model.onnx',
+      dirName: 'diarize-seg',
+      archive: true,
+      bytes: 6958444
+    })
+    const embed = MODEL_CATALOG.find((m) => m.id === 'speaker-embed')
+    expect(embed).toMatchObject({
+      kind: 'diarize',
+      fileName: 'model.onnx',
+      dirName: 'speaker-embed',
+      bytes: 28281165
+    })
+    expect(embed?.archive).toBeUndefined()
+    expect(embed?.urls[0]).toContain('speaker-recongition-models')
+    expect(embed?.urls[0]).toContain('3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx')
   })
 
   it('与 scripts/fetch-models.mjs 锁步：脚本 catalog = 应用 catalog + OCR 语言包', async () => {
@@ -130,24 +152,53 @@ describe('MODEL_CATALOG', () => {
 })
 
 describe('createModelManager.list', () => {
-  it('空目录返回 4 项 present:false 且 size/mtime 为空', async () => {
+  it('空目录返回 6 项 present:false 且 size/mtime 为空', async () => {
     const dir = await freshDir()
     const mm = createModelManager(dir)
     const list = await mm.list()
-    expect(list).toHaveLength(4)
+    expect(list).toHaveLength(6)
     for (const s of list) {
       expect(s.present).toBe(false)
       expect(s.sizeBytes).toBeNull()
       expect(s.mtimeMs).toBeNull()
-      // 归档模型 path 是目录（dirName；tts-melo 的目录为 tts-zh），单文件模型 path 是文件
+      // 归档模型 path 是目录（dirName；tts-melo 的目录为 tts-zh）；单文件带 dirName 时
+      // path 是文件（speaker-embed → speaker-embed/model.onnx）
       const expectedPath =
         s.id === 'tts-melo'
           ? join(dir, 'tts-zh')
-          : s.id === 'sensevoice' || s.id === 'paraformer-zh'
+          : s.id === 'sensevoice' || s.id === 'paraformer-zh' || s.id === 'diarize-seg'
             ? join(dir, s.id)
-            : join(dir, s.fileName)
+            : s.id === 'speaker-embed'
+              ? join(dir, 'speaker-embed', 'model.onnx')
+              : join(dir, s.fileName)
       expect(s.path).toBe(expectedPath)
     }
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('diarize 目录按 *.onnx 激活（无 tokens.txt 要求）：分段/嵌入各自探测', async () => {
+    const dir = await freshDir()
+    mkdirSync(join(dir, 'diarize-seg'), { recursive: true })
+    mkdirSync(join(dir, 'speaker-embed'), { recursive: true })
+    writeFileSync(join(dir, 'diarize-seg', 'model.onnx'), 'seg')
+    writeFileSync(join(dir, 'speaker-embed', 'model.onnx'), 'emb')
+    const list = await createModelManager(dir).list()
+    expect(list.find((s) => s.id === 'diarize-seg')).toMatchObject({
+      present: true,
+      kind: 'diarize',
+      path: join(dir, 'diarize-seg'),
+      sizeBytes: 3
+    })
+    expect(list.find((s) => s.id === 'speaker-embed')).toMatchObject({
+      present: true,
+      kind: 'diarize',
+      path: join(dir, 'speaker-embed', 'model.onnx'),
+      sizeBytes: 3
+    })
+    // 嵌入是单文件：文件删除后立即不激活
+    await rm(join(dir, 'speaker-embed', 'model.onnx'))
+    const again = (await createModelManager(dir).list()).find((s) => s.id === 'speaker-embed')
+    expect(again?.present).toBe(false)
     await rm(dir, { recursive: true, force: true })
   })
 
@@ -311,6 +362,56 @@ describe('createModelManager.download', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
+  it('单文件带 dirName（speaker-embed）：下载落盘 <dir>/<fileName>，remove 清理', async () => {
+    payload = Buffer.from('embedding-onnx-bytes')
+    const dir = await freshDir()
+    const entry = testEntry({
+      id: 'speaker-embed',
+      kind: 'diarize',
+      fileName: 'model.onnx',
+      dirName: 'speaker-embed',
+      bytes: payload.length
+    })
+    const mm = createModelManager(dir, { catalog: [entry] })
+    await mm.download('speaker-embed')
+    const target = join(dir, 'speaker-embed', 'model.onnx')
+    expect((await readFile(target)).toString()).toBe(payload.toString())
+    expect(existsSync(join(dir, 'model.onnx'))).toBe(false)
+    const status = (await mm.list()).find((s) => s.id === 'speaker-embed')
+    expect(status).toMatchObject({ present: true, path: target, kind: 'diarize' })
+
+    await mm.remove('speaker-embed')
+    expect(existsSync(target)).toBe(false)
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it.skipIf(!hasTar)(
+    'diarize-seg 归档：无 tokens.txt 也激活（*.onnx 即就绪）',
+    async () => {
+      const fixture = await buildTarFixture()
+      payload = fixture.archive
+      const dir = await freshDir()
+      const entry = testEntry({
+        id: 'diarize-seg',
+        kind: 'diarize',
+        archive: true,
+        fileName: 'model.onnx',
+        dirName: 'diarize-seg',
+        bytes: payload.length
+      })
+      await createModelManager(dir, { catalog: [entry] }).download('diarize-seg')
+      const target = join(dir, 'diarize-seg')
+      // 夹具含 tokens.txt 也无妨；关键是无 tokens 时 diarize 口径仍激活
+      await rm(join(target, 'tokens.txt'))
+      const status = (await createModelManager(dir, { catalog: [entry] }).list()).find(
+        (s) => s.id === 'diarize-seg'
+      )
+      expect(status).toMatchObject({ present: true, path: target, kind: 'diarize' })
+      await rm(dir, { recursive: true, force: true })
+      await rm(fixture.parent, { recursive: true, force: true })
+    }
+  )
+
   it('Range 请求得到 416 时删除 .part 并同源整包重下（无 Range），学习 hash', async () => {
     payload = Buffer.from('heal-416-payload')
     const dir = await freshDir()
@@ -399,6 +500,7 @@ describe('createModelManager.download', () => {
       const entry = testEntry({
         id: 'sensevoice',
         kind: 'asr',
+        archive: true,
         fileName: 'model.onnx',
         dirName: 'asr-fixture',
         bytes: payload.length
@@ -441,6 +543,7 @@ describe('createModelManager.download', () => {
       const entry = testEntry({
         id: 'tts-melo',
         kind: 'tts',
+        archive: true,
         fileName: 'model.onnx',
         dirName: 'tts-zh',
         bytes: payload.length
@@ -472,6 +575,7 @@ describe('createModelManager.download', () => {
       const entry = testEntry({
         id: 'sensevoice',
         kind: 'asr',
+        archive: true,
         fileName: 'model.onnx',
         dirName: 'asr-fixture',
         bytes: payload.length
@@ -546,6 +650,7 @@ describe('createModelManager.importLocal', () => {
       const entry = testEntry({
         id: 'sensevoice',
         kind: 'asr',
+        archive: true,
         fileName: 'model.onnx',
         dirName: 'asr-fixture',
         bytes: fixture.archive.length

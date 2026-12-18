@@ -1,27 +1,30 @@
 /**
- * sherpa-onnx ASR worker（Plan 5 T5，R7）：把原生 decode 与 wav 解析移出主线程。
+ * sherpa-onnx ASR / 说话人分离 worker（Plan 5 T5 R7；Plan 6 T4 增 diarize）：
+ * 把原生 decode / diarization 与 wav 解析移出主线程。
  *
- * 协议（对端实现见 sherpa-asr.ts）：
- *   主线程 → worker：{ type: 'init', config: { engine, modelDir, language } }
+ * 协议（对端实现见 sherpa-asr.ts / sherpa-diarize.ts）：
+ *   主线程 → worker：{ type: 'init', config: { engine, modelDir, language } }   // ASR
+ *                    { type: 'init', config: { diarization: { segmentationModel, embeddingModel, threshold } } }
  *                    { type: 'recognize', id, wavPath }
+ *                    { type: 'diarize', id, wavPath, threshold? }
  *   worker → 主线程：{ type: 'ready' }
- *                    { type: 'result', id, text, durationSec }
+ *                    { type: 'result', id, text, durationSec }                // recognize
+ *                    { type: 'result', id, turns }                            // diarize（SpeakerTurn[]）
  *                    { type: 'error', id?, message }
  *
  * 语义：
  * - sherpa-onnx-node 仅在本文件 require（createRequire，源码/out/main 产物都能从
  *   项目 node_modules 命中）；主进程 createRequire 已移除（R7）；
- * - OfflineRecognizer 单例：init 时按 config（engine+modelDir+language）构建并缓存。
- *   worker 实例即一个 engine 配置；config 变化（典型为识别语言切换）由客户端换
- *   worker 重启（见 sherpa-asr.ts），不在 worker 内维护多识别器；
- * - recognize 串行排队（decode 为同步 CPU 调用），错误已就地回传不中断队列；
+ * - OfflineRecognizer / OfflineSpeakerDiarization 各自单例：init 按 config 形状分流
+ *   （含 config.diarization → 说话人分离；否则 ASR）。worker 实例即一个配置；
+ * - recognize / diarize 串行排队（原生调用为同步 CPU 密集），错误已就地回传不中断队列；
  * - wav 解析复用 ./wav16.mjs（与单测共享的严格 mono16 解析）；
- * - 结果文本很小，直接 postMessage（无需 transfer）；
  * - 加载/初始化失败 → 无 id 的 error 且消息带 `sherpa-worker-failed:` 前缀
- *   （客户端据此标记 worker 整体不可用）；单次识别失败 → 带 id 的 error（原样消息）。
+ *   （客户端据此标记 worker 整体不可用）；单次请求失败 → 带 id 的 error（原样消息）。
  *
  * 本文件可被单测 import：parentPort 为 null（非 worker 线程）时只导出
- * buildSherpaAsrConfig 供配置形状断言，不做任何接线、不加载原生模块。
+ * buildSherpaAsrConfig / buildDiarizationConfig 供配置形状断言，不做任何接线、
+ * 不加载原生模块。
  */
 import { existsSync, readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -111,7 +114,41 @@ function resolveModelFiles(modelDir) {
   return { model, tokens }
 }
 
+/** diarization 默认聚类阈值（sherpa-onnx 示例口径；numClusters=-1 由阈值自决说话人数） */
+export const DIARIZATION_DEFAULT_THRESHOLD = 0.5
+const DEFAULT_DIARIZATION_THREADS = 1
+
+/**
+ * 构造 OfflineSpeakerDiarization config（字段名以 sherpa-onnx-node@2.0.4 types.js 为准）：
+ *   segmentation.{pyannote.model, numThreads, provider, debug}
+ *   embedding.{model, numThreads, provider, debug}
+ *   clustering.{numClusters:-1, threshold:0.5}
+ * 单测直接 import 本函数断言形状（见 test/sherpa-diarize.test.ts）。
+ */
+export function buildDiarizationConfig(opts) {
+  const threshold =
+    typeof opts.threshold === 'number' && Number.isFinite(opts.threshold) && opts.threshold >= 0
+      ? opts.threshold
+      : DIARIZATION_DEFAULT_THRESHOLD
+  return {
+    segmentation: {
+      pyannote: { model: opts.segmentationModel },
+      numThreads: DEFAULT_DIARIZATION_THREADS,
+      provider: 'cpu',
+      debug: 0
+    },
+    embedding: {
+      model: opts.embeddingModel,
+      numThreads: DEFAULT_DIARIZATION_THREADS,
+      provider: 'cpu',
+      debug: 0
+    },
+    clustering: { numClusters: -1, threshold }
+  }
+}
+
 let recognizer = null
+let diarization = null
 let queue = Promise.resolve()
 
 /** init：校验 config → 解析模型文件 → require 原生模块 → 构建 OfflineRecognizer 单例 */
@@ -129,6 +166,24 @@ function init(config) {
       engineId: engine,
       model: { dir: modelDir, model: files.model, tokens: files.tokens },
       language: typeof config.language === 'string' && config.language.length > 0 ? config.language : 'auto'
+    })
+  )
+}
+
+/** diarization init：与 recognizer 独立（同一 worker 内两个惰性单例） */
+function initDiarization(config) {
+  if (diarization !== null) return
+  const segmentationModel =
+    typeof config.segmentationModel === 'string' ? config.segmentationModel : ''
+  const embeddingModel = typeof config.embeddingModel === 'string' ? config.embeddingModel : ''
+  if (segmentationModel.length === 0) throw new Error('diarize config.segmentationModel missing')
+  if (embeddingModel.length === 0) throw new Error('diarize config.embeddingModel missing')
+  const sherpa = require('sherpa-onnx-node')
+  diarization = new sherpa.OfflineSpeakerDiarization(
+    buildDiarizationConfig({
+      segmentationModel,
+      embeddingModel,
+      threshold: config.threshold
     })
   )
 }
@@ -156,12 +211,57 @@ async function recognize(request) {
   }
 }
 
+/** 有限数收敛（原生 turn 字段异常时回退 0，避免 NaN 进入时间轴） */
+function finiteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/**
+ * 单次 diarize：读 wav → 解析 → OfflineSpeakerDiarization.process（同步）→ turns。
+ * turn 形状（types.js SpeakerDiarizationSegment）：{ start, end, speaker }（秒；speaker 0 起）。
+ * request.threshold 显式给定时经 setConfig 更新聚类阈值（不重建 handle）。
+ */
+async function diarize(request) {
+  const id = request.id
+  try {
+    if (diarization === null) throw new Error('worker not initialized')
+    const wavPath = typeof request.wavPath === 'string' ? request.wavPath : ''
+    if (wavPath.length === 0) throw new Error('diarize wavPath missing')
+    if (
+      typeof request.threshold === 'number' &&
+      Number.isFinite(request.threshold) &&
+      request.threshold >= 0
+    ) {
+      diarization.setConfig({ clustering: { numClusters: -1, threshold: request.threshold } })
+    }
+    const wav = parseWav16Mono(await readFile(wavPath))
+    if (wav.samples.length === 0) {
+      parentPort.postMessage({ type: 'result', id, turns: [] })
+      return
+    }
+    const raw = diarization.process(wav.samples)
+    const turns = (Array.isArray(raw) ? raw : []).map((segment) => ({
+      start: finiteNumber(segment.start),
+      end: finiteNumber(segment.end),
+      speaker: finiteNumber(segment.speaker)
+    }))
+    parentPort.postMessage({ type: 'result', id, turns })
+  } catch (err) {
+    parentPort.postMessage({ type: 'error', id, message: errorMessage(err) })
+  }
+}
+
 if (parentPort !== null) {
   parentPort.on('message', (message) => {
     if (message === null || typeof message !== 'object') return
     if (message.type === 'init') {
       try {
-        init(message.config)
+        const config = message.config
+        if (config !== null && typeof config === 'object' && config.diarization !== undefined) {
+          initDiarization(config.diarization)
+        } else {
+          init(config)
+        }
         parentPort.postMessage({ type: 'ready' })
       } catch (err) {
         // 无 id 的 error 表示 worker 整体不可用（加载失败），客户端据此终止并标记死亡
@@ -175,6 +275,10 @@ if (parentPort !== null) {
     if (message.type === 'recognize') {
       // 串行队列：前一个识别结束后才开始下一个（错误已就地回传，不会中断队列）
       queue = queue.then(() => recognize(message)).catch(() => {})
+      return
+    }
+    if (message.type === 'diarize') {
+      queue = queue.then(() => diarize(message)).catch(() => {})
     }
   })
 }

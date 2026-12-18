@@ -3,6 +3,7 @@ import type { MaterialEntry, RecordEntry } from '@shared/library'
 import type { ModelStatus } from '@shared/models'
 import type { TranscriptDoc } from '@shared/transcript'
 import type {
+  DiarizationStatus,
   EngineId,
   EngineStatus,
   JobEvent,
@@ -62,6 +63,10 @@ export interface RecognizeState {
   file: RecognizeFile | null
   options: RecognitionOptions
   engines: EngineMeta[]
+  /** 说话人分离可用性（recognition:engines 附带；模型就绪才可开启，Plan 6 T4） */
+  diarization: DiarizationStatus
+  /** 用户手动改过 diarize 开关（本次会话内尊重用户选择，不再按模型可用性覆盖默认） */
+  diarizeTouched: boolean
   job: RecognizeJob | null
   result: RecognizeResult | null
   error: string | null
@@ -72,6 +77,8 @@ export interface RecognizeState {
   loadEngines(): Promise<void>
   setFile(file: RecognizeFile | null): void
   patchOptions(partial: Partial<RecognitionOptions>): void
+  /** 说话人分离开关（Ruling U6：模型就绪时默认开；手动切换后本会话不再自动改） */
+  setDiarize(checked: boolean): void
   start(): Promise<void>
   cancel(): Promise<void>
   /** 段落编辑落库后回写：新正文 + 主进程返回的记录（wordCount 已同步）；无结果时 no-op */
@@ -194,6 +201,8 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
     file: null,
     options: { ...DEFAULT_RECOGNITION_OPTIONS },
     engines: [],
+    diarization: { available: false },
+    diarizeTouched: false,
     job: null,
     result: null,
     error: null,
@@ -206,17 +215,23 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
 
     async loadEngines() {
       try {
-        const [statuses, models] = await Promise.all([
+        const [payload, models] = await Promise.all([
           window.aurora.recognition.engines(),
           // 资产提示是增强信息：失败不阻塞引擎列表
           window.aurora.models.list().catch((): ModelStatus[] => [])
         ])
+        const statuses = payload.engines
         // catalog 模型引擎（whisper-* + sherpa ASR）用同一份 models.list 探测资产
         const modelPresence = new Map<string, boolean>(
           models
             .filter((m) => m.kind === 'whisper' || m.kind === 'asr')
             .map((m) => [m.id, m.present])
         )
+        const current = get()
+        // Ruling U6：说话人分离默认开（模型就绪时）；用户本会话手动切换过则不覆盖
+        const options = current.diarizeTouched
+          ? current.options
+          : { ...current.options, diarize: payload.diarization.available }
         set({
           engines: statuses.map((status) =>
             status.id.startsWith('whisper-') ||
@@ -224,7 +239,9 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
             status.id === 'paraformer-zh'
               ? { ...status, modelPresent: modelPresence.get(status.id) ?? false }
               : { ...status }
-          )
+          ),
+          diarization: payload.diarization,
+          options
         })
       } catch (err) {
         set({ error: errorMessage(err) })
@@ -251,6 +268,10 @@ export const useRecognizeStore = create<RecognizeState>((set, get) => {
         patch.outputs = OUTPUT_FORMATS.filter((format) => wanted.has(format))
       }
       set({ options: { ...get().options, ...patch } })
+    },
+
+    setDiarize(checked) {
+      set({ diarizeTouched: true, options: { ...get().options, diarize: checked } })
     },
 
     async start() {

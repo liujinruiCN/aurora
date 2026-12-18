@@ -101,4 +101,13 @@ describe('splitDocToWords', () => {
     const split = splitDocToWords({ version: 1, segments: [] })
     expect(split).toEqual({ version: 1, segments: [] })
   })
+
+  it('说话人标记随词段传递（Plan 6 T4：wordSplit 不丢 speaker）', () => {
+    const input = doc()
+    input.segments[0]!.speaker = 1
+    input.segments[1]!.speaker = 2
+    const split = splitDocToWords(input)
+    expect(split.segments.map((segment) => segment.speaker)).toEqual([1, 1, 2, 2])
+    expect(input.segments[0]!.speaker).toBe(1)
+  })
 })

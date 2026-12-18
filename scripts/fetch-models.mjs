@@ -115,6 +115,35 @@ const CATALOG = {
     ],
     sha256: BOOTSTRAP_SHA256,
     bytes: 996591364
+  },
+  // Plan 6 T4（issue #9）说话人分离：pyannote 分段模型（tar.bz2 归档 ~6.6MB）→ diarize-seg/
+  // 目录内 *.onnx 即激活（无 tokens.txt，kind=diarize 放宽激活口径）。
+  'diarize-seg': {
+    id: 'diarize-seg',
+    kind: 'diarize',
+    subdir: 'diarize-seg',
+    archive: true,
+    fileName: 'model.onnx',
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2'
+    ],
+    sha256: BOOTSTRAP_SHA256,
+    bytes: 6958444
+  },
+  // 3D-Speaker CAM++ 说话人嵌入（单文件 ~27MB，下载后重命名为 model.onnx 落 speaker-embed/；
+  // 官方 release tag 拼写为 speaker-recongition-models）
+  'speaker-embed': {
+    id: 'speaker-embed',
+    kind: 'diarize',
+    subdir: 'speaker-embed',
+    fileName: 'model.onnx',
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'
+    ],
+    sha256: BOOTSTRAP_SHA256,
+    bytes: 28281165
   }
 }
 
@@ -145,9 +174,11 @@ function saveCache(cache) {
   writeFileSync(join(modelsDir, HASH_CACHE_FILE), `${JSON.stringify(cache, null, 2)}\n`, 'utf8')
 }
 
-/** 目录激活判定（ASR / TTS 语音包通用）：目录存在且含 *.onnx + tokens.txt（与 provider 口径一致） */
-function isModelDirReady(dir) {
-  if (!existsSync(join(dir, 'tokens.txt'))) return false
+/** 目录激活判定（ASR / TTS / 说话人分离通用）：
+ *  - 常规目录资产：目录存在且含 *.onnx + tokens.txt（与 provider 口径一致）；
+ *  - kind=diarize：pyannote/嵌入模型无 tokens.txt，含 *.onnx 即激活（Plan 6 T4）。 */
+function isModelDirReady(dir, kind) {
+  if (kind !== 'diarize' && !existsSync(join(dir, 'tokens.txt'))) return false
   try {
     return readdirSync(dir).some((file) => file.toLowerCase().endsWith('.onnx'))
   } catch {
@@ -158,7 +189,7 @@ function isModelDirReady(dir) {
 /** 多文件归档下载：tar.bz2 → -xjf --strip-components=1 解包 → 目录原子替换 */
 async function fetchArchive(entry, cache) {
   const targetDir = join(modelsDir, entry.subdir)
-  if (isModelDirReady(targetDir)) {
+  if (isModelDirReady(targetDir, entry.kind)) {
     console.log(`${entry.id}: already present at ${targetDir}`)
     return
   }
@@ -217,7 +248,7 @@ async function fetchArchive(entry, cache) {
     console.error(`tar extraction failed for ${entry.id}:`, err?.message ?? 'unknown')
     process.exit(1)
   }
-  if (!isModelDirReady(stagingDir)) {
+  if (!isModelDirReady(stagingDir, entry.kind)) {
     console.error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
     process.exit(1)
   }

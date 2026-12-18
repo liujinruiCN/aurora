@@ -5,7 +5,9 @@ import { mkdir, rm } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { applyBasicPunctuation, markUncertain, normalizeDisplayText } from '@shared/normalize'
 import type {
+  DiarizationStatus,
   EngineId,
+  EnginesPayload,
   EngineStatus,
   JobEvent,
   RecognitionBackend,
@@ -15,6 +17,7 @@ import { isSttEngine } from '@shared/recognition'
 import type { ProviderInput, RecognitionProvider } from '@shared/providers'
 import type { SourceType } from '@shared/library'
 import type { TranscriptDoc } from '@shared/transcript'
+import { assignSpeakers, type SpeakerTurn } from '@shared/transcript/speakers'
 import { splitDocToWords } from '@shared/transcript/split-words'
 import type { LibraryService } from './library'
 import { writeOutputs } from './writers'
@@ -52,6 +55,16 @@ export interface RecognitionInput {
   options: RecognitionOptions
 }
 
+/**
+ * 说话人分离器端口（Plan 6 T4，Ruling U4）：由 main 注入
+ * `createSherpaDiarizer` 实现；测试注入 fake。diarize 返回 turn（speaker 0 起），
+ * 服务层经 assignSpeakers 映射为 1 起的 TranscriptSegment.speaker。
+ */
+export interface RecognitionDiarizer {
+  availability(): DiarizationStatus
+  diarize(wavPath: string, opts?: { signal?: AbortSignal }): Promise<SpeakerTurn[]>
+}
+
 export interface RecognitionServiceDeps {
   /** 引擎注册表：键为 EngineId，缺省/未注册的引擎报告不可用 */
   providers: Partial<Record<EngineId, RecognitionProvider>>
@@ -68,13 +81,15 @@ export interface RecognitionServiceDeps {
   hashFile?: (path: string) => Promise<string>
   /** 测试注入：jobId 生成（默认 randomUUID） */
   jobIdGen?: () => string
+  /** 说话人分离（Plan 6 T4）：stt 成功后可选步骤；缺省 = 分离恒不可用 */
+  diarizer?: RecognitionDiarizer
 }
 
 export interface RecognitionService {
   enqueue(input: RecognitionInput): Promise<{ jobId: string }>
   cancel(jobId: string): void
   subscribe(cb: (event: JobEvent) => void): () => void
-  engines(): EngineStatus[]
+  engines(): EnginesPayload
 }
 
 /** 排队中的任务（AbortController 供取消当前/未启动任务） */
@@ -274,6 +289,34 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
     return item.controller.signal.aborted
   }
 
+  /**
+   * diarize + 段标注（Ruling U4：服务层统一，不侵入 provider）：
+   * - 分离失败 → console.warn 后返回原 doc（任务继续，无 speaker）；
+   * - 取消 → 抛 canceled（job 以取消收尾，不落库）；
+   * - 无 turn（静音/短音频）→ 原样返回。
+   */
+  async function applyDiarization(
+    item: QueueItem,
+    doc: TranscriptDoc,
+    wavPath: string
+  ): Promise<TranscriptDoc> {
+    const diarizer = deps.diarizer
+    if (diarizer === undefined || doc.segments.length === 0) return doc
+    try {
+      const turns = await diarizer.diarize(wavPath, { signal: item.controller.signal })
+      if (isCanceled(item)) throw new Error('canceled')
+      return turns.length === 0 ? doc : assignSpeakers(doc, turns)
+    } catch (err) {
+      if (isCanceled(item) || (err instanceof Error && err.message === 'canceled')) {
+        throw new Error('canceled')
+      }
+      console.warn(
+        `[aurora] speaker diarization failed (${item.jobId}): ${err instanceof Error ? err.message : String(err)}`
+      )
+      return doc
+    }
+  }
+
   async function runJob(item: QueueItem): Promise<void> {
     running = item
     const { jobId, path, options } = item
@@ -308,8 +351,20 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
       )
       if (isCanceled(item)) throw new Error('canceled')
 
+      // 说话人分离（Plan 6 T4，Ruling U4）：stt 成功后、后处理前，对预处理 16k wav
+      // 做一次 diarization 并标注 speaker。失败不阻断任务（warn + 无 speaker 继续）；
+      // 取消仍按取消处理（diarize 无法中途打断，返回后补检查）。
+      const separated =
+        backend === 'stt' &&
+        options.diarize === true &&
+        wavPath !== null &&
+        deps.diarizer !== undefined &&
+        deps.diarizer.availability().available
+          ? await applyDiarization(item, doc, wavPath)
+          : doc
+
       publish({ jobId, phase: 'post', progress: 0 })
-      const processed = postProcess(doc, options)
+      const processed = postProcess(separated, options)
       publish({ jobId, phase: 'post', progress: 1 })
 
       publish({ jobId, phase: 'write', progress: 0 })
@@ -392,8 +447,11 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
     }
   }
 
-  /** provider 可用性探测（OCR 缺语言包等）；whisper/text 恒可用 */
-  function engines(): EngineStatus[] {
+  /**
+   * provider 可用性探测（OCR 缺语言包等）；whisper/text 恒可用。
+   * Plan 6 T4：附带 diarization 可用性（模型就绪才可开启，Ruling U6 默认开）。
+   */
+  function engines(): EnginesPayload {
     const probeOptions = (engine: EngineId): RecognitionOptions => ({
       engine,
       language: 'auto',
@@ -416,7 +474,11 @@ export function createRecognitionService(deps: RecognitionServiceDeps): Recognit
       if (provider.approxTimeline === true) status.approxTimeline = true
       statuses.push(status)
     }
-    return statuses
+    const diarization: DiarizationStatus =
+      deps.diarizer === undefined
+        ? { available: false, reason: 'speaker diarization is not configured' }
+        : deps.diarizer.availability()
+    return { engines: statuses, diarization }
   }
 
   return { enqueue, cancel, subscribe, engines }

@@ -35,18 +35,19 @@ function toMd(doc: TranscriptDoc): string {
   return `${blocks.join('\n\n')}\n`
 }
 
-/** CSV 表头：秒为十进制小数，文本为第三列 */
-const CSV_HEADER = 'segment_start_sec,segment_end_sec,text'
+/** CSV 表头：秒为十进制小数，文本第三列；speaker 为 Plan 6 T4 追加列（无标记留空） */
+const CSV_HEADER = 'segment_start_sec,segment_end_sec,text,speaker'
 
 /** 按 RFC 4180 转义字段：含逗号/双引号/换行时整体加双引号，内部双引号翻倍 */
 function csvField(value: string): string {
   return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
 }
 
-/** csv：表头 + 每段 `start,end,text`（秒原样十进制） */
+/** csv：表头 + 每段 `start,end,text,speaker`（秒原样十进制；speaker 列 additive，缺省空） */
 function toCsv(doc: TranscriptDoc): string {
   const rows = doc.segments.map(
-    (segment) => `${String(segment.start)},${String(segment.end)},${csvField(segment.text)}`
+    (segment) =>
+      `${String(segment.start)},${String(segment.end)},${csvField(segment.text)},${segment.speaker === undefined ? '' : String(segment.speaker)}`
   )
   return `${[CSV_HEADER, ...rows].join('\n')}\n`
 }

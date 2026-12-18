@@ -4,10 +4,16 @@
  */
 
 /** 可管理模型 id（MODEL_CATALOG 键） */
-export type ModelId = 'whisper-base' | 'tts-melo' | 'sensevoice' | 'paraformer-zh'
+export type ModelId =
+  | 'whisper-base'
+  | 'tts-melo'
+  | 'sensevoice'
+  | 'paraformer-zh'
+  | 'diarize-seg'
+  | 'speaker-embed'
 
-/** 模型用途分类 */
-export type ModelKind = 'whisper' | 'tts' | 'asr'
+/** 模型用途分类（diarize = 说话人分离：分段 + 嵌入两个资产） */
+export type ModelKind = 'whisper' | 'tts' | 'asr' | 'diarize'
 
 /** 模型文件状态（list() 一项） */
 export interface ModelStatus {
@@ -38,6 +44,12 @@ export interface ModelCatalogMeta {
    * 缺省 = 单文件平铺在 modelsDir。归档目标目录按条目配置（如 tts-melo → tts-zh）。
    */
   dirName?: string
+  /**
+   * 归档（tar.bz2）资产：下载压缩包 → strip 解包到 dirName/。缺省 false = 单文件；
+   * 单文件条目带 dirName 时直接落盘到 `<modelsDir>/<dirName>/<fileName>`
+   * （Plan 6 T4 speaker-embed：官方资产名与落盘名不同，统一重命名为 model.onnx）。
+   */
+  archive?: boolean
   /** R4 可选模型：体积大、按需下载（UI 标注「可选」，不默认推荐） */
   optional?: boolean
 }
@@ -51,14 +63,16 @@ export const MODEL_CATALOG_META: readonly ModelCatalogMeta[] = [
     kind: 'tts',
     fileName: 'model.onnx',
     bytes: 167006755,
-    dirName: 'tts-zh'
+    dirName: 'tts-zh',
+    archive: true
   },
   {
     id: 'sensevoice',
     kind: 'asr',
     fileName: 'model.int8.onnx',
     bytes: 1047870769,
-    dirName: 'sensevoice'
+    dirName: 'sensevoice',
+    archive: true
   },
   {
     id: 'paraformer-zh',
@@ -66,7 +80,26 @@ export const MODEL_CATALOG_META: readonly ModelCatalogMeta[] = [
     fileName: 'model.int8.onnx',
     bytes: 996591364,
     dirName: 'paraformer-zh',
+    archive: true,
     optional: true
+  },
+  // Plan 6 T4（issue #9）说话人分离：pyannote 分段模型（tar.bz2 归档 → diarize-seg/，
+  // 目录内 *.onnx 即激活；无 tokens.txt，激活口径按 kind=diarize 放宽）
+  {
+    id: 'diarize-seg',
+    kind: 'diarize',
+    fileName: 'model.onnx',
+    bytes: 6958444,
+    dirName: 'diarize-seg',
+    archive: true
+  },
+  // 3D-Speaker CAM++ 说话人嵌入（单文件 onnx；落盘 <modelsDir>/speaker-embed/model.onnx）
+  {
+    id: 'speaker-embed',
+    kind: 'diarize',
+    fileName: 'model.onnx',
+    bytes: 28281165,
+    dirName: 'speaker-embed'
   }
 ]
 

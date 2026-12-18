@@ -14,6 +14,11 @@ export interface TranscriptSegment {
   start: number
   end: number
   words: TranscriptWord[]
+  /**
+   * 说话人编号（1 起；Plan 6 T4 / issue #9）：diarization 未开启、模型缺失或该段
+   * 与任何 turn 无正重叠时为 undefined。writer 在 srt/vtt 前缀 `[说话人 N] `。
+   */
+  speaker?: number
 }
 
 export interface TranscriptDoc {

@@ -26,11 +26,17 @@ function validateWord(raw: unknown): TranscriptWord {
 
 function validateSegment(raw: unknown): TranscriptSegment {
   if (!isRecord(raw)) throw new Error(INVALID_MESSAGE)
-  const { text, start, end, words } = raw
+  const { text, start, end, words, speaker } = raw
   if (typeof text !== 'string' || !isFiniteNumber(start) || !isFiniteNumber(end) || !Array.isArray(words)) {
     throw new Error(INVALID_MESSAGE)
   }
-  return { text, start, end, words: words.map(validateWord) }
+  // Plan 6 T4：speaker 可选，1 起整数（0/负数/小数/字符串一律拒绝）
+  if (speaker !== undefined && (typeof speaker !== 'number' || !Number.isInteger(speaker) || speaker < 1)) {
+    throw new Error(INVALID_MESSAGE)
+  }
+  const segment: TranscriptSegment = { text, start, end, words: words.map(validateWord) }
+  if (speaker !== undefined) segment.speaker = speaker
+  return segment
 }
 
 /**

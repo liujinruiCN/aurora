@@ -30,8 +30,11 @@ export interface ModelEntry {
   /** 64 hex 或 BOOTSTRAP_SHA256 哨兵 */
   sha256: string
   bytes: number
-  /** 多文件归档模型：archive 为 tar.bz2，解包落盘目录名（modelsDir 下） */
+  /** 多文件归档模型：archive=true 时 tar.bz2 解包落盘目录名（modelsDir 下）；
+   *  单文件条目带 dirName 时直接落盘 `<modelsDir>/<dirName>/<fileName>`（Plan 6 T4） */
   dirName?: string
+  /** tar.bz2 归档资产（下载压缩包 → strip 解包到 dirName/） */
+  archive?: boolean
   /** R4 可选模型（体积大，UI 标注「可选」） */
   optional?: boolean
 }
@@ -68,6 +71,22 @@ const CATALOG_SOURCES: Record<ModelId, { urls: string[]; sha256: string }> = {
     urls: [
       'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2',
       'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2'
+    ],
+    sha256: BOOTSTRAP_SHA256
+  },
+  // Plan 6 T4（issue #9）说话人分离：pyannote 分段归档（~6.6MB）
+  'diarize-seg': {
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2'
+    ],
+    sha256: BOOTSTRAP_SHA256
+  },
+  // CAM++ 说话人嵌入单文件（~27MB；官方 release tag 拼写为 speaker-recongition-models）
+  'speaker-embed': {
+    urls: [
+      'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx',
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'
     ],
     sha256: BOOTSTRAP_SHA256
   }
@@ -336,11 +355,23 @@ export function createModelManager(
     return entry
   }
 
+  /** 单文件落盘路径：带 dirName 时 `<modelsDir>/<dirName>/<fileName>`（Plan 6 T4） */
+  function resolveFinalPath(entry: ModelEntry): string {
+    return entry.dirName !== undefined
+      ? join(modelsDir, entry.dirName, entry.fileName)
+      : join(modelsDir, entry.fileName)
+  }
+
   /**
-   * 目录型资产激活判定（与 provider 口径一致）：目录含 tokens.txt 且至少一个 *.onnx。
+   * 目录型资产激活判定（与 provider 口径一致）：
+   * - asr/tts：目录含 tokens.txt 且至少一个 *.onnx；
+   * - diarize（Plan 6 T4）：目录含至少一个 *.onnx 即激活（pyannote 分段/嵌入模型无 tokens.txt）。
    * 返回目录内文件总大小（顶层文件，归档内 test_wavs 等子目录不计）。
    */
-  async function dirModelState(dir: string): Promise<{ present: boolean; sizeBytes: number }> {
+  async function dirModelState(
+    dir: string,
+    kind: ModelKind
+  ): Promise<{ present: boolean; sizeBytes: number }> {
     let entries: string[]
     try {
       entries = await readdir(dir)
@@ -359,7 +390,8 @@ export function createModelManager(
         // 竞态删除忽略
       }
     }
-    return { present: hasOnnx && entries.includes('tokens.txt'), sizeBytes }
+    const hasTokens = kind === 'diarize' || entries.includes('tokens.txt')
+    return { present: hasOnnx && hasTokens, sizeBytes }
   }
 
   /**
@@ -390,9 +422,9 @@ export function createModelManager(
   async function list(): Promise<ModelStatus[]> {
     const out: ModelStatus[] = []
     for (const entry of catalog) {
-      if (entry.dirName !== undefined) {
+      if (entry.dirName !== undefined && entry.archive === true) {
         const dir = join(modelsDir, entry.dirName)
-        const state = await dirModelState(dir)
+        const state = await dirModelState(dir, entry.kind)
         let mtimeMs: number | null = null
         try {
           mtimeMs = (await stat(dir)).mtimeMs
@@ -410,7 +442,8 @@ export function createModelManager(
         })
         continue
       }
-      const path = join(modelsDir, entry.fileName)
+      // 单文件（可带 dirName：<modelsDir>/<dirName>/<fileName>，Plan 6 T4）
+      const path = resolveFinalPath(entry)
       let sizeBytes: number | null = null
       let mtimeMs: number | null = null
       try {
@@ -455,8 +488,10 @@ export function createModelManager(
     let learned = false
     try {
       await extractArchive(archivePath, stagingDir)
-      if (!(await dirModelState(stagingDir)).present) {
-        throw new Error(`extracted archive for ${entry.id} is missing *.onnx or tokens.txt`)
+      if (!(await dirModelState(stagingDir, entry.kind)).present) {
+        throw new Error(
+          `extracted archive for ${entry.id} is missing required model files (${entry.kind === 'diarize' ? '*.onnx' : '*.onnx + tokens.txt'})`
+        )
       }
       await rm(targetDir, { recursive: true, force: true })
       await rename(stagingDir, targetDir)
@@ -489,7 +524,7 @@ export function createModelManager(
     onProgress?: (p: DownloadProgress) => void
   ): Promise<void> {
     const targetDir = join(modelsDir, entry.dirName as string)
-    if ((await dirModelState(targetDir)).present) return
+    if ((await dirModelState(targetDir, entry.kind)).present) return
     const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
     const partPath = `${archivePath}.part`
     let lastError: Error | null = null
@@ -519,12 +554,13 @@ export function createModelManager(
     const entry = entryOf(id)
     await mkdir(modelsDir, { recursive: true })
     const cache = await loadHashCache(modelsDir)
-    if (entry.dirName !== undefined) {
+    if (entry.dirName !== undefined && entry.archive === true) {
       await downloadArchive(entry, cache, onProgress)
       return
     }
-    const finalPath = join(modelsDir, entry.fileName)
+    const finalPath = resolveFinalPath(entry)
     const partPath = `${finalPath}.part`
+    if (entry.dirName !== undefined) await mkdir(join(modelsDir, entry.dirName), { recursive: true })
 
     if (existsSync(finalPath)) {
       const actual = await hashFile(finalPath)
@@ -557,7 +593,7 @@ export function createModelManager(
     const entry = entryOf(id)
     await mkdir(modelsDir, { recursive: true })
     const cache = await loadHashCache(modelsDir)
-    if (entry.dirName !== undefined) {
+    if (entry.dirName !== undefined && entry.archive === true) {
       // 归档模型：导入的必须是 tar.bz2 归档；先校验 hash（哨兵仅计算），解包校验成功后才学习
       const archivePath = join(modelsDir, `${entry.id}.tar.bz2`)
       const archivePart = `${archivePath}.part`
@@ -574,8 +610,9 @@ export function createModelManager(
       await installArchive(entry, archivePath, cache, learnSha)
       return
     }
-    const finalPath = join(modelsDir, entry.fileName)
+    const finalPath = resolveFinalPath(entry)
     const partPath = `${finalPath}.part`
+    if (entry.dirName !== undefined) await mkdir(join(modelsDir, entry.dirName), { recursive: true })
     await copyFile(filePath, partPath)
     try {
       await finalizePart(modelsDir, entry, partPath, finalPath, cache)
@@ -587,14 +624,15 @@ export function createModelManager(
 
   async function remove(id: ModelId): Promise<void> {
     const entry = entryOf(id)
-    if (entry.dirName !== undefined) {
+    if (entry.dirName !== undefined && entry.archive === true) {
       await rm(join(modelsDir, entry.dirName), { recursive: true, force: true })
       await rm(join(modelsDir, `${entry.id}.tar.bz2`), { force: true })
       await rm(join(modelsDir, `${entry.id}.tar.bz2.part`), { force: true })
       return
     }
-    await rm(join(modelsDir, entry.fileName), { force: true })
-    await rm(join(modelsDir, `${entry.fileName}.part`), { force: true })
+    const finalPath = resolveFinalPath(entry)
+    await rm(finalPath, { force: true })
+    await rm(`${finalPath}.part`, { force: true })
   }
 
   return { list, download, importLocal, remove }

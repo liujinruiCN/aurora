@@ -16,12 +16,15 @@ import type {
   RecognizeContext
 } from '../src/shared/providers'
 import type { TranscriptDoc } from '../src/shared/transcript'
+import type { SpeakerTurn } from '../src/shared/transcript/speakers'
+import { parseSrt } from '../src/shared/transcript/parse-srt'
 import { createLibraryService, type LibraryService } from '../src/main/services/library'
 import { createOcrProvider, missingOcrLanguages, type OcrPageLike } from '../src/main/services/providers/ocr'
 import { createTextProvider } from '../src/main/services/providers/text'
 import {
   createRecognitionService,
   resolveRecognitionBackend,
+  type RecognitionDiarizer,
   type RecognitionService,
   type RecognitionServiceDeps
 } from '../src/main/services/recognition'
@@ -87,6 +90,34 @@ function deferred<T = void>(): {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+interface FakeDiarizer extends RecognitionDiarizer {
+  calls: Array<{ wavPath: string; signal?: AbortSignal }>
+}
+
+/** 假 diarizer：记录调用入参；行为由 over 注入（availability 默认就绪） */
+function fakeDiarizer(
+  over: {
+    available?: boolean
+    turns?: SpeakerTurn[]
+    handler?: (wavPath: string) => Promise<SpeakerTurn[]>
+  } = {}
+): FakeDiarizer {
+  const calls: FakeDiarizer['calls'] = []
+  return {
+    calls,
+    availability() {
+      return over.available === false
+        ? { available: false, reason: 'diarization models missing' }
+        : { available: true }
+    },
+    async diarize(wavPath, opts) {
+      calls.push({ wavPath, signal: opts?.signal })
+      if (over.handler !== undefined) return over.handler(wavPath)
+      return over.turns ?? []
+    }
+  }
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -373,7 +404,7 @@ describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () 
       expect(sherpa.calls[0]!.opts).toEqual({ language: 'zh', timestamps: true })
       expect(done.record?.engine).toBe('sensevoice')
       // engines() 把 provider 的 approxTimeline 标记并入状态
-      expect(svc.engines()).toEqual([
+      expect(svc.engines().engines).toEqual([
         { id: 'sensevoice', label: 'Fake SenseVoice', available: true, approxTimeline: true }
       ])
     },
@@ -398,6 +429,156 @@ describe.skipIf(!hasFfmpeg)('RecognitionService stt pipeline (real ffmpeg)', () 
       )
       expect(errorEvent.error).toBe('sherpa-worker-failed: worker exited (1)')
       expect(await h.library.listRecords()).toHaveLength(0)
+    },
+    20000
+  )
+})
+
+// ---------------------------------------------------------------- diarization
+
+/** 两段文档：0..1 与 1..2（turns 在 1.2s 处换人） */
+const twoSegmentDoc: TranscriptDoc = {
+  version: 1,
+  language: 'en',
+  segments: [
+    { text: 'first line', start: 0, end: 1, words: [] },
+    { text: 'second line', start: 1, end: 2, words: [] }
+  ]
+}
+
+const SPLIT_TURNS: SpeakerTurn[] = [
+  { start: 0, end: 1.2, speaker: 0 },
+  { start: 1.2, end: 2, speaker: 1 }
+]
+
+describe.skipIf(!hasFfmpeg)('RecognitionService diarization（Plan 6 T4）', () => {
+  it(
+    'diarize 开启且模型就绪：对预处理 wav 分离 → assignSpeakers 标注 1 起 speaker（后处理保留）',
+    async () => {
+      const h = harness(base)
+      const diarizer = fakeDiarizer({ turns: SPLIT_TURNS })
+      const svc = h.create(
+        { 'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => twoSegmentDoc) },
+        { diarizer }
+      )
+      const { jobId } = await svc.enqueue({
+        path: sineWav,
+        options: recognitionOptions({
+          diarize: true,
+          punctuation: true,
+          normalizeText: true,
+          outputs: ['srt', 'json']
+        })
+      })
+      const done = await h.collector.until(
+        (event) => event.jobId === jobId && event.phase === 'done',
+        'diarization done'
+      )
+      // diarizer 收到的是 RecognitionService 预处理后的 16k wav（不是源 mp3/原文件）
+      expect(diarizer.calls).toHaveLength(1)
+      expect(diarizer.calls[0]!.wavPath).toBe(join(h.tmpDir, `${jobId}.wav`))
+      expect(existsSync(diarizer.calls[0]!.wavPath)).toBe(true)
+
+      // 3..6 与 turn0 重叠、其余按最大重叠 → 段 1 说话人 1、段 2 说话人 2
+      expect(done.doc!.segments.map((segment) => segment.speaker)).toEqual([1, 2])
+      // 后处理（标点/规范化）不丢 speaker
+      expect(done.doc!.segments[0]!.text).toBe('First line.')
+      expect(await h.library.getTranscript(done.record!.id)).toEqual(done.doc)
+
+      const srt = parseSrt(await readFile(join(h.exportsDir, 'sine.srt'), 'utf8'))
+      expect(srt.segments[0]!.text.startsWith('[说话人 1] ')).toBe(true)
+      expect(srt.segments[1]!.text.startsWith('[说话人 2] ')).toBe(true)
+      const exported = JSON.parse(await readFile(join(h.exportsDir, 'sine.json'), 'utf8')) as TranscriptDoc
+      expect(exported.segments.map((segment) => segment.speaker)).toEqual([1, 2])
+    },
+    20000
+  )
+
+  it(
+    'diarize 失败不失败任务：done 无 speaker、console.warn 记录原因',
+    async () => {
+      const h = harness(base)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const diarizer = fakeDiarizer({
+          handler: async () => {
+            throw new Error('segmentation model crashed')
+          }
+        })
+        const svc = h.create(
+          { 'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => twoSegmentDoc) },
+          { diarizer }
+        )
+        const { jobId } = await svc.enqueue({
+          path: sineWav,
+          options: recognitionOptions({ diarize: true, outputs: ['txt'] })
+        })
+        const done = await h.collector.until(
+          (event) => event.jobId === jobId && event.phase === 'done',
+          'done without speakers'
+        )
+        expect(done.doc!.segments.every((segment) => segment.speaker === undefined)).toBe(true)
+        expect(done.record).toBeDefined()
+        expect(warn).toHaveBeenCalled()
+        expect(String(warn.mock.calls.at(-1)?.[0])).toContain('segmentation model crashed')
+      } finally {
+        warn.mockRestore()
+      }
+    },
+    20000
+  )
+
+  it(
+    '选项关闭 / 模型不可用 / 非 stt 输入：diarizer 不被调用',
+    async () => {
+      // 1) options.diarize=false
+      {
+        const h = harness(base)
+        const diarizer = fakeDiarizer({ turns: SPLIT_TURNS })
+        const svc = h.create(
+          { 'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc) },
+          { diarizer }
+        )
+        const { jobId } = await svc.enqueue({
+          path: sineWav,
+          options: recognitionOptions({ diarize: false })
+        })
+        await h.collector.until((event) => event.jobId === jobId && event.phase === 'done', 'done')
+        expect(diarizer.calls).toHaveLength(0)
+      }
+      // 2) 模型不就绪
+      {
+        const h = harness(base)
+        const diarizer = fakeDiarizer({ available: false })
+        const svc = h.create(
+          { 'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc) },
+          { diarizer }
+        )
+        const { jobId } = await svc.enqueue({
+          path: sineWav,
+          options: recognitionOptions({ diarize: true })
+        })
+        const done = await h.collector.until(
+          (event) => event.jobId === jobId && event.phase === 'done',
+          'done unavailable'
+        )
+        expect(diarizer.calls).toHaveLength(0)
+        expect(done.doc!.segments[0]!.speaker).toBeUndefined()
+      }
+      // 3) 非 stt（文本导入）即使 diarize=true 也不调用
+      {
+        const h = harness(base)
+        const diarizer = fakeDiarizer({ turns: SPLIT_TURNS })
+        const txt = join(base, 'note.txt')
+        await writeFile(txt, 'hello\n', 'utf8')
+        const svc = h.create({ text: createTextProvider() }, { diarizer })
+        const { jobId } = await svc.enqueue({
+          path: txt,
+          options: recognitionOptions({ engine: 'text', backend: 'text', diarize: true })
+        })
+        await h.collector.until((event) => event.jobId === jobId && event.phase === 'done', 'text done')
+        expect(diarizer.calls).toHaveLength(0)
+      }
     },
     20000
   )
@@ -738,12 +919,30 @@ describe('engines', () => {
       text: createTextProvider(),
       ocr: createOcrProvider({ tessdataDir: join(base, 'tessdata-none') })
     })
-    const engines = svc.engines()
+    const { engines } = svc.engines()
     expect(engines.map((engine) => engine.id)).toEqual(['whisper-base', 'text', 'ocr'])
     expect(engines[0]).toEqual({ id: 'whisper-base', label: 'Fake Whisper', available: true })
     expect(engines[1]).toEqual({ id: 'text', label: 'Text import', available: true })
     expect(engines[2]!.available).toBe(false)
     expect(engines[2]!.reason).toContain('eng.traineddata')
+  })
+
+  it('diarization 可用性随 engines payload 下发：未注入 diarizer → false + reason', () => {
+    const h = harness(base)
+    const svc = h.create({ 'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc) })
+    expect(svc.engines().diarization).toEqual({
+      available: false,
+      reason: 'speaker diarization is not configured'
+    })
+  })
+
+  it('diarization 可用性随 engines payload 下发：diarizer.availability 直通', () => {
+    const h = harness(base)
+    const svc = h.create(
+      { 'whisper-base': fakeProvider('whisper-base', 'Fake Whisper', async () => sttDoc) },
+      { diarizer: fakeDiarizer({ available: true }) }
+    )
+    expect(svc.engines().diarization).toEqual({ available: true })
   })
 })
 

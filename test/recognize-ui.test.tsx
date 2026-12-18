@@ -17,11 +17,14 @@ function stubAurora() {
     recognition: {
       start: vi.fn(async () => ({ jobId: 'job-1' })),
       cancel: vi.fn(async () => undefined),
-      engines: vi.fn(async () => [
-        { id: 'whisper-base', label: 'Whisper base', available: true },
-        { id: 'text', label: 'Text import', available: true },
-        { id: 'ocr', label: 'OCR', available: true }
-      ]),
+      engines: vi.fn(async () => ({
+        engines: [
+          { id: 'whisper-base', label: 'Whisper base', available: true },
+          { id: 'text', label: 'Text import', available: true },
+          { id: 'ocr', label: 'OCR', available: true }
+        ],
+        diarization: { available: false, reason: 'diarization models missing' }
+      })),
       onEvent: vi.fn(() => () => undefined)
     },
     models: {
@@ -49,6 +52,8 @@ function resetStore(): void {
     file: null,
     options: { ...DEFAULT_RECOGNITION_OPTIONS },
     engines: [],
+    diarization: { available: false },
+    diarizeTouched: false,
     job: null,
     result: null,
     error: null,
@@ -201,7 +206,7 @@ describe('ParamsPanel', () => {
     expect(screen.queryByTestId('start-btn')).not.toBeInTheDocument()
   })
 
-  it('参数控件齐全：引擎/语言/后端单选/6+全部输出/开关默认值/diarize 禁用提示', () => {
+  it('参数控件齐全：引擎/语言/后端单选/6+全部输出/开关默认值/diarize 不可用时禁用提示', () => {
     act(() => {
       useRecognizeStore.setState({
         engines: [
@@ -223,18 +228,38 @@ describe('ParamsPanel', () => {
     }
     expect(screen.getByTestId('fmt-all')).toBeInTheDocument()
 
-    // 默认开：时间戳/不确定标记/标点/规范化；默认关：diarize（禁用 + 提示）
+    // 默认开：时间戳/不确定标记/标点/规范化；模型缺失时 diarize 禁用 + 安装提示
     expect(screen.getByTestId('opt-timestamps')).toBeChecked()
     expect(screen.getByTestId('opt-uncertain')).toBeChecked()
     expect(screen.getByTestId('opt-punct')).toBeChecked()
     expect(screen.getByTestId('opt-normalize')).toBeChecked()
     expect(screen.getByTestId('opt-diarize')).toBeDisabled()
-    expect(screen.getByTestId('opt-diarize-hint')).toHaveTextContent('需要质量引擎（后续计划）')
+    expect(screen.getByTestId('opt-diarize-hint')).toHaveTextContent('说话人模型未安装')
 
     // issue #8：词级切分默认关（默认自然句成段），提示常显
     expect(screen.getByTestId('opt-wordlevel')).not.toBeChecked()
     expect(screen.queryByText('词级切分（每词一段）')).toBeInTheDocument()
     expect(screen.getByTestId('opt-wordlevel-hint')).toHaveTextContent('默认按自然句成段')
+  })
+
+  it('Plan 6 T4：模型就绪时 diarize 可开关（默认开），切换写回 store', () => {
+    act(() => {
+      useRecognizeStore.setState({
+        diarization: { available: true },
+        options: { ...DEFAULT_RECOGNITION_OPTIONS, diarize: true }
+      })
+    })
+    renderPanel()
+
+    const checkbox = screen.getByTestId('opt-diarize')
+    expect(checkbox).toBeEnabled()
+    expect(checkbox).toBeChecked()
+    expect(screen.getByTestId('opt-diarize-hint')).toHaveTextContent('将自动区分讲述人')
+
+    fireEvent.click(checkbox)
+    expect(useRecognizeStore.getState().options.diarize).toBe(false)
+    expect(useRecognizeStore.getState().diarizeTouched).toBe(true)
+    expect(screen.getByTestId('opt-diarize')).not.toBeChecked()
   })
 
   it('opt-wordlevel 开关翻转 store 的 options.wordSplit', () => {

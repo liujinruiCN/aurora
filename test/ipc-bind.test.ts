@@ -146,7 +146,10 @@ describe('bindRecognition', () => {
     return {
       enqueue: vi.fn(async (_input: { path: string; options: RecognitionOptions }) => ({ jobId: 'job-1' })),
       cancel: vi.fn(),
-      engines: vi.fn(() => [{ id: 'text', label: 'Text import', available: true }]),
+      engines: vi.fn(() => ({
+        engines: [{ id: 'text', label: 'Text import', available: true }],
+        diarization: { available: false, reason: 'models missing' }
+      })),
       subscribe: vi.fn(() => () => undefined)
     }
   }
@@ -206,9 +209,10 @@ describe('bindRecognition', () => {
     await ipc.invoke(IPC.recognitionCancel, 'job-9')
     expect(svc.cancel).toHaveBeenCalledWith('job-9')
 
-    expect(await ipc.invoke(IPC.recognitionEngines)).toEqual([
-      { id: 'text', label: 'Text import', available: true }
-    ])
+    expect(await ipc.invoke(IPC.recognitionEngines)).toEqual({
+      engines: [{ id: 'text', label: 'Text import', available: true }],
+      diarization: { available: false, reason: 'models missing' }
+    })
   })
 })
 

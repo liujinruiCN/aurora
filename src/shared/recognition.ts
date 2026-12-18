@@ -80,3 +80,18 @@ export interface EngineStatus {
    */
   approxTimeline?: boolean
 }
+
+/**
+ * 说话人分离（diarization）可用性（Plan 6 T4 / issue #9）：
+ * 模型（diarize-seg + speaker-embed）就绪才可开启；reason 为缺失原因。
+ */
+export interface DiarizationStatus {
+  available: boolean
+  reason?: string
+}
+
+/** recognition:engines 返回载荷：引擎列表 + 说话人分离可用性（Ruling U6 默认开） */
+export interface EnginesPayload {
+  engines: EngineStatus[]
+  diarization: DiarizationStatus
+}
