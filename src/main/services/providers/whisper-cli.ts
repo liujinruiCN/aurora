@@ -125,8 +125,8 @@ interface WordAccumulator {
 }
 
 /**
- * token 序列 → 词：
- * - 新词起点：首个 token、token 以空白开头（`-ml 1 -sow` 的词边界）、
+ * token 序列 → 词（段内合并，mergeTokens 以单个 transcription 条目为作用域）：
+ * - 新词起点：首个 token、token 以空白开头（whisper 自然分词的词边界）、
  *   前词以 CJK 结尾（无空格语言逐字断词）、或新 token 以 CJK 开头且前词非 CJK；
  * - 词时间 = 首 token offsets.from / 末 token offsets.to；conf = 各 token p 的最小值；
  * - 空白/特殊 token（`[_BEG_]` 等）跳过。
@@ -176,9 +176,10 @@ function mergeTokens(rawTokens: unknown): TranscriptWord[] {
 /**
  * 解析 whisper-cli `-ojf` 全量 JSON（唯一支持的形状：
  * `{ result: { language }, transcription: [{ text, timestamps, offsets, tokens[] }] }`）。
+ * - 段 = whisper 自然句条目（不传 `-ml`/`-sow`，issue #8）；段内 tokens 合并为 words；
  * - 段 start/end 取 `offsets` ÷ 1000（毫秒转秒；`timestamps` 字符串仅回退）；
  * - `opts.timestamps === false` → 所有 `words` 置空（段保留，提词器仍可用）；
- * - 空文本段（`-ml 1` 下的 `[_BEG_]` 产生的空段）跳过；
+ * - 空文本段（仅特殊 token 的占位条目）跳过；
  * - 缺 tokens 的段保留、words 为空（交由 interpolate 兜底）。
  */
 export function parseWhisperJson(jsonText: string, opts: { timestamps: boolean }): TranscriptDoc {
@@ -275,6 +276,10 @@ function createProcessRunner(binPath: string): WhisperRun {
  * （RecognitionService 负责 ffmpeg 抽取），本 provider 不再转码。
  * 调用点可通过 `opts`（ProviderRecognizeOptions）传入 language/timestamps；
  * 缺省 `auto` 且保留词级时间。
+ *
+ * 分段策略（Plan 6 T3 / issue #8）：**永久不传 `-ml`/`-sow`**，段 = whisper 自然句；
+ * 词级数据依赖 `-ojf` 的 token 时间戳在段内合并。选项 `wordSplit` 由服务层
+ * 在 provider 返回后做 post-split（splitDocToWords），provider 不感知该选项。
  */
 export function createWhisperProvider(deps: WhisperProviderDeps): RecognitionProvider {
   const run = deps.run ?? createProcessRunner(deps.binPath)
@@ -311,9 +316,6 @@ export function createWhisperProvider(deps: WhisperProviderDeps): RecognitionPro
         outBase,
         '-l',
         language,
-        '-ml',
-        '1',
-        '-sow',
         '-pp',
         '-np'
       ]

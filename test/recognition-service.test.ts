@@ -643,6 +643,91 @@ describe('post processing pipeline', () => {
   })
 })
 
+// ---------------------------------------------------------------- wordSplit (issue #8)
+
+describe('wordSplit post-split (service level)', () => {
+  const twoSegmentDoc: TranscriptDoc = {
+    version: 1,
+    language: 'en',
+    segments: [
+      {
+        text: 'Hello world',
+        start: 0,
+        end: 2,
+        words: [
+          { text: 'Hello', start: 0, end: 1, conf: 0.9 },
+          { text: 'world', start: 1, end: 2, conf: 0.8 }
+        ]
+      },
+      {
+        text: '你好',
+        start: 2,
+        end: 4,
+        words: [
+          { text: '你', start: 2, end: 3 },
+          { text: '好', start: 3, end: 4 }
+        ]
+      }
+    ]
+  }
+
+  async function runWith(wordSplit: boolean | undefined, doc: TranscriptDoc) {
+    const h = harness(base)
+    const text = fakeProvider('text', 'Fake Text', async () => doc)
+    const svc = h.create({ text })
+    const file = join(base, 'word-split.txt')
+    await writeFile(file, 'body\n', 'utf8')
+    const { jobId } = await svc.enqueue({
+      path: file,
+      options: recognitionOptions({ engine: 'text', wordSplit, outputs: ['json'] })
+    })
+    const done = await h.collector.until(
+      (event) => event.jobId === jobId && event.phase === 'done',
+      'wordSplit done'
+    )
+    return { h, done }
+  }
+
+  it('wordSplit=true → 每词一段（事件 doc 展平），wordCount 与切分前一致', async () => {
+    // 基线：不切分时的词数（4）
+    const baseline = await runWith(undefined, twoSegmentDoc)
+    expect(baseline.done.record!.wordCount).toBe(4)
+
+    const { h, done } = await runWith(true, twoSegmentDoc)
+    expect(done.record!.wordCount).toBe(4)
+    expect(done.doc!.segments.map((segment) => segment.text)).toEqual([
+      'Hello',
+      'world',
+      '你',
+      '好'
+    ])
+    expect(done.doc!.segments.every((segment) => segment.words.length === 1)).toBe(true)
+    expect(done.doc!.segments.map((segment) => [segment.start, segment.end])).toEqual([
+      [0, 1],
+      [1, 2],
+      [2, 3],
+      [3, 4]
+    ])
+    // 落库与导出均为切分后的正文
+    expect(await h.library.getTranscript(done.record!.id)).toEqual(done.doc)
+    const exported = JSON.parse(
+      await readFile(join(h.exportsDir, 'word-split.json'), 'utf8')
+    ) as TranscriptDoc
+    expect(exported.segments).toHaveLength(4)
+  })
+
+  it('wordSplit=false / 缺省 → 自然句段原样保留', async () => {
+    for (const flag of [false, undefined]) {
+      const { done } = await runWith(flag, twoSegmentDoc)
+      expect(done.doc!.segments.map((segment) => segment.text)).toEqual([
+        'Hello world',
+        '你好'
+      ])
+      expect(done.record!.wordCount).toBe(4)
+    }
+  })
+})
+
 // ---------------------------------------------------------------- engines
 
 describe('engines', () => {

@@ -248,7 +248,8 @@ function isOutputFormat(value: unknown): value is OutputFormat {
 
 /**
  * recognition:start 的运行时校验：IPC 边界可能收到类型系统之外的任意值。
- * 布尔开关与输出格式严格校验（不静默补默认值，避免 UI 与后端选项口径漂移）。
+ * 布尔开关与输出格式严格校验（不静默补默认值，避免 UI 与后端选项口径漂移）；
+ * wordSplit 为可选布尔（缺省 = 自然句成段，issue #8）。
  */
 function assertRecognitionOptions(value: unknown): asserts value is RecognitionOptions {
   const fail = (): never => {
@@ -262,6 +263,7 @@ function assertRecognitionOptions(value: unknown): asserts value is RecognitionO
   for (const flag of ['diarize', 'timestamps', 'markUncertain', 'punctuation', 'normalizeText']) {
     if (typeof raw[flag] !== 'boolean') fail()
   }
+  if (raw['wordSplit'] !== undefined && typeof raw['wordSplit'] !== 'boolean') fail()
   const outputs = raw['outputs']
   if (!Array.isArray(outputs) || !outputs.every(isOutputFormat)) fail()
 }

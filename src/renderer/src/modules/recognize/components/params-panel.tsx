@@ -218,6 +218,25 @@ export function ParamsPanel(): React.JSX.Element {
             {t(labelKey)}
           </label>
         ))}
+        {/* Plan 6 T3 / issue #8：默认自然句成段，词级切分仅显式开启 */}
+        <label className="flex items-start gap-1.5 text-xs text-secondary">
+          <input
+            data-testid="opt-wordlevel"
+            type="checkbox"
+            checked={options.wordSplit === true}
+            onChange={(event) => patchOptions({ wordSplit: event.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="flex flex-col gap-0.5">
+            {t('recognize.options.swWordSplit')}
+            <span
+              data-testid="opt-wordlevel-hint"
+              className="text-[10px] leading-relaxed text-faint"
+            >
+              {t('recognize.options.wordSplitHint')}
+            </span>
+          </span>
+        </label>
       </div>
 
       <div className="mt-auto flex gap-2 pt-2">

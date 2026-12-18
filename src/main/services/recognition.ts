@@ -15,6 +15,7 @@ import { isSttEngine } from '@shared/recognition'
 import type { ProviderInput, RecognitionProvider } from '@shared/providers'
 import type { SourceType } from '@shared/library'
 import type { TranscriptDoc } from '@shared/transcript'
+import { splitDocToWords } from '@shared/transcript/split-words'
 import type { LibraryService } from './library'
 import { writeOutputs } from './writers'
 
@@ -27,7 +28,7 @@ import { writeOutputs } from './writers'
  *   临时 wav 落在 `<tmpDir>/<jobId>.wav` 并在 finally 中清理；
  * - 后端按扩展名解析（audio/video→stt、图片→ocr、txt/md/json/srt/vtt→text），
  *   显式 backend 覆盖；engine 与输入类型不匹配 → `engine cannot handle this input`；
- * - 后处理顺序：punctuation → normalizeText → markUncertain(0.45) → 入库；
+ * - 后处理顺序：punctuation → normalizeText → markUncertain(0.45) → wordSplit → 入库；
  * - mediaHash 为源文件的流式 sha256（不改动库服务）。
  */
 
@@ -134,12 +135,17 @@ function docDurationMs(doc: TranscriptDoc): number {
   return Math.round(maxEnd * 1000)
 }
 
-/** postprocess：按选项顺序组合（punctuation → normalizeText → markUncertain） */
+/**
+ * postprocess：按选项顺序组合（punctuation → normalizeText → markUncertain → wordSplit）。
+ * wordSplit（Plan 6 T3 / issue #8，Ruling U1）在**服务层**对 provider 结果做后置拆词：
+ * 先让标点/规范化/不确定标记作用于自然句段，再把每个词拆成独立段（uncertain 等词字段保留）。
+ */
 function postProcess(doc: TranscriptDoc, options: RecognitionOptions): TranscriptDoc {
   let next = doc
   if (options.punctuation) next = applyBasicPunctuation(next)
   if (options.normalizeText) next = normalizeDisplayText(next)
   if (options.markUncertain) next = markUncertain(next, UNCERTAIN_THRESHOLD)
+  if (options.wordSplit === true) next = splitDocToWords(next)
   return next
 }
 

@@ -173,11 +173,25 @@ describe('bindRecognition', () => {
       await expect(
         ipc.invoke(IPC.recognitionStart, { path: file, options: { ...options(), outputs: ['pdf'] } })
       ).rejects.toThrow('invalid recognition options')
+      // wordSplit 可选布尔：非布尔拒绝，true/false 均放行（issue #8）
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: { ...options(), wordSplit: 'yes' } })
+      ).rejects.toThrow('invalid recognition options')
 
       await expect(
         ipc.invoke(IPC.recognitionStart, { path: file, options: options() })
       ).resolves.toEqual({ jobId: 'job-1' })
       expect(svc.enqueue).toHaveBeenCalledWith({ path: file, options: options() })
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: { ...options(), wordSplit: true } })
+      ).resolves.toEqual({ jobId: 'job-1' })
+      await expect(
+        ipc.invoke(IPC.recognitionStart, { path: file, options: { ...options(), wordSplit: false } })
+      ).resolves.toEqual({ jobId: 'job-1' })
+      expect(svc.enqueue).toHaveBeenLastCalledWith({
+        path: file,
+        options: { ...options(), wordSplit: false }
+      })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

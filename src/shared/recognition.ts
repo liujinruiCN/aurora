@@ -35,6 +35,11 @@ export interface RecognitionOptions {
   punctuation: boolean
   normalizeText: boolean
   outputs: OutputFormat[]
+  /**
+   * 词级切分（Plan 6 T3 / issue #8）：缺省 false = 自然句成段；
+   * true 时服务层在 provider 返回后把每个词拆成独立段（splitDocToWords）。
+   */
+  wordSplit?: boolean
 }
 
 /** 识别任务请求（IPC recognition:start 入参） */

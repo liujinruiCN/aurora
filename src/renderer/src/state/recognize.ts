@@ -91,7 +91,9 @@ export const DEFAULT_RECOGNITION_OPTIONS: RecognitionOptions = {
   markUncertain: true,
   punctuation: true,
   normalizeText: true,
-  outputs: ['txt', 'srt']
+  outputs: ['txt', 'srt'],
+  // Plan 6 T3 / issue #8：默认自然句成段；词级切分仅显式开启
+  wordSplit: false
 }
 
 /**

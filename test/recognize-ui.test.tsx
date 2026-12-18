@@ -230,6 +230,23 @@ describe('ParamsPanel', () => {
     expect(screen.getByTestId('opt-normalize')).toBeChecked()
     expect(screen.getByTestId('opt-diarize')).toBeDisabled()
     expect(screen.getByTestId('opt-diarize-hint')).toHaveTextContent('需要质量引擎（后续计划）')
+
+    // issue #8：词级切分默认关（默认自然句成段），提示常显
+    expect(screen.getByTestId('opt-wordlevel')).not.toBeChecked()
+    expect(screen.queryByText('词级切分（每词一段）')).toBeInTheDocument()
+    expect(screen.getByTestId('opt-wordlevel-hint')).toHaveTextContent('默认按自然句成段')
+  })
+
+  it('opt-wordlevel 开关翻转 store 的 options.wordSplit', () => {
+    renderPanel()
+    expect(useRecognizeStore.getState().options.wordSplit).toBe(false)
+
+    fireEvent.click(screen.getByTestId('opt-wordlevel'))
+    expect(useRecognizeStore.getState().options.wordSplit).toBe(true)
+    expect(screen.getByTestId('opt-wordlevel')).toBeChecked()
+
+    fireEvent.click(screen.getByTestId('opt-wordlevel'))
+    expect(useRecognizeStore.getState().options.wordSplit).toBe(false)
   })
 
   it('canStart 还要求至少一种输出格式：全不选时开始禁用', () => {

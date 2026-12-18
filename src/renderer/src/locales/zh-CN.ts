@@ -126,7 +126,9 @@ const zhCN = {
         swTimestamps: '时间戳',
         swUncertain: '标记不确定内容',
         swPunct: '标点恢复',
-        swNormalize: '文本规范化'
+        swNormalize: '文本规范化',
+        swWordSplit: '词级切分（每词一段）',
+        wordSplitHint: '默认按自然句成段；仅需逐词高亮时间轴时无需开启'
       },
       backend: {
         auto: '自动',

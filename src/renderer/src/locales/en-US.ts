@@ -128,7 +128,10 @@ const enUS = {
         swTimestamps: 'Timestamps',
         swUncertain: 'Mark uncertain content',
         swPunct: 'Restore punctuation',
-        swNormalize: 'Text normalization'
+        swNormalize: 'Text normalization',
+        swWordSplit: 'Word-level split (one word per segment)',
+        wordSplitHint:
+          'Natural sentences are used by default; leave off unless you need a per-word highlight timeline'
       },
       backend: {
         auto: 'Auto',

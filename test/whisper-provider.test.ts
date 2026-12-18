@@ -109,6 +109,37 @@ describe('parseWhisperJson', () => {
     expect(parseWhisperJson(FIXTURE, { timestamps: true })).toEqual(EXPECTED)
   })
 
+  it('自然句成段：单 transcription 条目（5 token / 两组词）→ 1 段，段内合并多个词', () => {
+    // 移除 -ml 1 -sow 后 whisper 按自然句输出：一个条目聚合整句 token
+    const natural = JSON.stringify({
+      result: { language: 'en' },
+      transcription: [
+        {
+          timestamps: { from: '00:00:00,000', to: '00:00:02,000' },
+          offsets: { from: 0, to: 2000 },
+          text: ' Hello world this is',
+          tokens: [
+            token(' Hello', 0, 400, 0.9),
+            token(' wor', 400, 800, 0.8),
+            token('ld', 800, 1200, 0.82),
+            token(' this', 1200, 1600, 0.7),
+            token(' is', 1600, 2000, 0.75)
+          ]
+        }
+      ]
+    })
+    const doc = parseWhisperJson(natural, { timestamps: true })
+    expect(doc.segments).toHaveLength(1)
+    expect(doc.segments[0]!.text).toBe('Hello world this is')
+    expect(doc.segments[0]!.words.length).toBeGreaterThanOrEqual(2)
+    expect(doc.segments[0]!.words.map((word) => word.text)).toEqual([
+      'Hello',
+      'world',
+      'this',
+      'is'
+    ])
+  })
+
   it('timestamps:false → words 全空、段 start/end 保留', () => {
     const doc = parseWhisperJson(FIXTURE, { timestamps: false })
     expect(doc.segments.map((s) => s.words)).toEqual([[], []])
@@ -188,15 +219,10 @@ describe('createWhisperProvider (injected run)', () => {
       expect(doc).toEqual(EXPECTED)
       expect(captured.slice(0, 3)).toEqual(['-m', 'ggml-base.bin', '-f'])
       expect(captured).toContain('-ojf')
-      expect(captured.slice(captured.indexOf('-l'))).toEqual([
-        '-l',
-        'zh',
-        '-ml',
-        '1',
-        '-sow',
-        '-pp',
-        '-np'
-      ])
+      // 默认自然句成段（issue #8）：不再传 -ml/-sow，词级数据仅靠 -ojf token 时间戳
+      expect(captured).not.toContain('-ml')
+      expect(captured).not.toContain('-sow')
+      expect(captured.slice(captured.indexOf('-l'))).toEqual(['-l', 'zh', '-pp', '-np'])
       const outBase = captured[captured.indexOf('-of') + 1]!
       expect(existsSync(`${outBase}.json`)).toBe(false)
     } finally {
