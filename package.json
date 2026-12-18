@@ -11,6 +11,7 @@
     "test:whisper": "node scripts/run-whisper-it.mjs",
     "test:e2e": "npm run build && playwright test",
     "gen:module": "node scripts/gen-module.mjs",
+    "build:icon": "node scripts/build-icon.mjs",
     "dist": "npm run build && electron-builder --win nsis",
     "dist:dir": "npm run build && electron-builder --dir",
     "verify:package": "node scripts/verify-package.mjs"

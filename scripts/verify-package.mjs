@@ -7,8 +7,9 @@
  *   node scripts/verify-package.mjs --no-probe     # 仅静态检查（Linux CI / 无桌面）
  *   node scripts/verify-package.mjs --app <dir>    # 指定 win-unpacked 目录（默认 release/win-unpacked）
  *
- * 静态检查：extraResources（bin / models-seed）、asarUnpack 的 worker 三件套与原生模块、
- *          app.asar 内的生产依赖（tesseract.js / sherpa-onnx-node / -win-x64）。
+ * 静态检查：extraResources（bin / models-seed / branding）、asarUnpack 的 worker 三件套与
+ *          原生模块、app.asar 内的生产依赖（tesseract.js / sherpa-onnx-node / -win-x64）、
+ *          品牌图标资产（win-unpacked/resources/branding/app-icon.png + 仓库 build/icon.ico）。
  * 启动探针：spawn `Aurora.exe --remote-debugging-port=9333`，经 HTTP /json 取 CDP 端点 →
  *          Runtime.evaluate 断言页面标题、window.aurora、仪表盘标题、app.paths()
  *          （打包态忽略 AURORA_USER_DATA 钩子），并跑一次真实 OCR（tesseract worker +
@@ -103,6 +104,12 @@ function staticChecks() {
     !existsSync(join(resources, 'models-seed', 'sensevoice')) && !existsSync(join(resources, 'models-seed', 'tts-zh')),
     '大件由模型管理器下载'
   )
+
+  // 品牌资产（Plan 6 T1）：extraResources branding png（窗口图标）+ 仓库 build/icon.ico
+  // （electron-builder win.icon 的嵌入源；exe/安装器内嵌图标无法廉价反读，故断言源文件）。
+  sizeOk('static', 'resources/branding/app-icon.png', join(resources, 'branding', 'app-icon.png'), 10 * 1024)
+  sizeOk('static', 'build/icon.ico（打包图标源，仓库内）', join(ROOT, 'build', 'icon.ico'), 10 * 1024)
+  results.notes.push('exe/安装器内嵌图标不做反读断言；以仓库 build/icon.ico（win.icon）+ 包内 branding png 为准')
 
   // app.asar 本体
   const asarPath = join(resources, 'app.asar')

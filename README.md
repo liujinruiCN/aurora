@@ -46,7 +46,7 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 - 网络受限时构建：Electron 本体直接取 `node_modules/electron/dist`（`electronDist`，不重新下载）；winCodeSign/NSIS 资源可设 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` 走镜像。
 - 随包资产与首次启动：`resources/bin` 全部随包；`resources/models` 只播 **ggml-base.bin + tessdata/** 最小集到 `resources/models-seed`（`.hashes.json` 与 sensevoice/tts-zh 大件不随包）。首次启动主进程 copy-if-missing 播种到 `%APPDATA%/aurora/aurora/models`（不覆盖已有文件；`.seeded-v1` marker 后不再重播，尊重用户删除）→ 装完即离线可用 whisper 与 OCR；SenseVoice / MeloTTS 语音包 / paraformer 由「设置 → 模型管理」下载。
 - 卸载（NSIS）**不清** `%APPDATA%/aurora` 用户数据（材料库/练习记录/设置/已下载模型）；彻底重置需手动删除该目录。
-- 未提供 `build/icon.ico`：安装包与窗口使用 Electron 默认图标；产物未签名（本地分发用）。
+- 品牌图标：`resources/branding/app-icon.svg` 为唯一源，`npm run build:icon` 生成 `build/icon.ico`（16–256 多尺寸，安装包/exe/窗口）、`resources/branding/app-icon.png`（512，extraResources `branding/`，BrowserWindow 图标）与 `src/renderer/src/assets/app-icon.png`（侧栏 Logo，vite import）——三份生成物入库保证构建确定性。产物未签名（本地分发用）。
 
 ## 目录约定
 

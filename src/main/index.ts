@@ -61,6 +61,15 @@ if (!app.isPackaged && process.env['AURORA_USER_DATA']) {
 
 const isDev = !!process.env['ELECTRON_RENDERER_URL']
 
+/** 窗口/任务栏图标（Plan 6 T1）：打包态来自 extraResources/branding，dev 读仓库 resources/branding。
+ *  文件缺失时返回 undefined（不阻塞启动，回退 Electron 默认行为）。 */
+function resolveBrandIcon(isPackaged: boolean, appPath: string, resourcesPath: string): string | undefined {
+  const iconPath = isPackaged
+    ? join(resourcesPath, 'branding', 'app-icon.png')
+    : join(appPath, 'resources', 'branding', 'app-icon.png')
+  return existsSync(iconPath) ? iconPath : undefined
+}
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1440,
@@ -69,6 +78,7 @@ function createWindow(): BrowserWindow {
     minHeight: 720,
     show: false,
     backgroundColor: '#0B0C12',
+    icon: resolveBrandIcon(app.isPackaged, app.getAppPath(), process.resourcesPath),
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0B0C12', symbolColor: '#E7E9EE', height: 40 },

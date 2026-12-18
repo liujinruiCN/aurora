@@ -17,6 +17,11 @@ productName: Aurora
 directories:
   output: release
 
+# 品牌图标（Plan 6 T1）：build/icon.ico 由 scripts/build-icon.mjs 从
+# resources/branding/app-icon.svg 生成并提交（16/24/32/48/64/128/256）。
+# 顶层 icon 与 win.icon 同时指向：exe / 任务栏 / 安装器共用同一图标。
+icon: build/icon.ico
+
 # 直接用 npm 安装的 Electron 发行目录（node_modules/electron/dist），不重复从 GitHub
 # 下载 electron zip：版本与 dev/e2e 完全一致，且离线/受限网络下可构建。
 electronDist: node_modules/electron/dist
@@ -44,13 +49,17 @@ extraResources:
     filter:
       - ggml-base.bin
       - tessdata/**
+  # 窗口图标（BrandingWindow）：resources/branding/app-icon.png（512）
+  - from: resources/branding
+    to: branding
 
 win:
   target:
     - target: nsis
       arch:
         - x64
-  # 无 build/icon.ico：使用 Electron 默认图标（README 打包章节已注记）
+  # exe/安装器图标（build/icon.ico 为 svg 唯一源的生成物，已入库）
+  icon: build/icon.ico
 
 nsis:
   oneClick: false

@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { NavLink } from 'react-router-dom'
+import { brandIconUrl } from '../assets/brand'
 import { moduleIcons } from '../modules/icons'
 import { moduleRegistry } from '../modules/registry'
 import { Tip } from '../components/ui/tooltip'
@@ -9,9 +10,14 @@ export function Sidebar(): React.JSX.Element {
   const { t } = useTranslation()
   return (
     <aside className="flex w-[76px] shrink-0 flex-col items-center gap-1 border-r border-line bg-surface-1/60 py-4 backdrop-blur-xl">
-      <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-2xl bg-[image:var(--accent-gradient)] text-[15px] font-bold text-white shadow-[0_6px_20px_rgba(99,102,241,0.45)]">
-        A
-      </div>
+      {/* 品牌图标（Plan 6 T1）：vite 资源 import 取 URL；图内自带圆角暗色瓷砖 */}
+      <img
+        src={brandIconUrl}
+        alt={t('common.appName')}
+        data-testid="brand-logo"
+        draggable={false}
+        className="mb-4 h-7 w-7 rounded-[9px] shadow-[0_6px_20px_rgba(99,102,241,0.35)]"
+      />
       {[...moduleRegistry]
         .sort((a, b) => a.manifest.order - b.manifest.order)
         .map(({ manifest }) => {
