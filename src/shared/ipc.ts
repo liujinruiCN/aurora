@@ -33,6 +33,12 @@ export const IPC = {
   cacheClear: 'cache:clear',
   appInfo: 'app:info',
   appOpenFile: 'app:openFile',
+  /**
+   * 自动重启（Rider v0.1.3）：userData 迁移成功后渲染层立即调用
+   * `app.relaunch(); app.exit(0)`——消除「复制完成 → 新位置生效」之间的漂移丢失窗口。
+   * 调用失败时渲染层回退手动重启提示（既有文案）。
+   */
+  appRelaunch: 'app:relaunch',
   mediaProbe: 'media:probe',
   mediaPeaks: 'media:peaks',
   mediaDecodePcm: 'media:decodePcm',
@@ -170,6 +176,11 @@ export interface AuroraApi {
     paths(): Promise<AppPaths>
     /** 在系统文件管理器中打开已知目录（主进程白名单校验并确保目录存在） */
     openDir(path: string): Promise<void>
+    /**
+     * 自动重启（Rider v0.1.3）：主进程 `app.relaunch(); app.exit(0)`。
+     * userData 迁移成功后立即调用，避免新旧位置双写漂移；invoke 失败时回退手动重启提示。
+     */
+    relaunch(): Promise<void>
     /** 订阅「打开媒体文件」广播（含 AURORA_OPEN_FILE 启动参数），返回退订函数 */
     onOpenFile(cb: (path: string) => void): () => void
   }

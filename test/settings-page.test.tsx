@@ -38,7 +38,9 @@ function stubAurora() {
   const aurora = {
     app: {
       paths: vi.fn(async () => ({ ...PATHS })),
-      openDir: vi.fn(async () => undefined)
+      openDir: vi.fn(async () => undefined),
+      // Rider X3：userData 迁移成功后设置页立即调用 app:relaunch 自动重启
+      relaunch: vi.fn(async () => undefined)
     },
     settings: {
       migrate: vi.fn(
@@ -137,7 +139,7 @@ describe('SettingsPage', () => {
     expect(aurora.app.openDir).toHaveBeenCalledWith(PATHS.modelsDir)
   })
 
-  it('迁移按钮两步确认后才调用 settings.migrate，并 toast 重启提示', async () => {
+  it('迁移按钮两步确认后才调用 settings.migrate，并 toast 重启提示（模型/导出不自动重启）', async () => {
     const aurora = stubAurora()
     render(<SettingsPage />)
     fireEvent.click(screen.getByTestId('migrate-models'))
@@ -153,6 +155,8 @@ describe('SettingsPage', () => {
     await waitFor(() =>
       expect(useToastStore.getState().message).toBe('已迁移：D:/aurora/migrated-models，重启后生效')
     )
+    // 单目录迁移不自动重启（仅 userData 整树迁移消除漂移窗口）
+    expect(aurora.app.relaunch).not.toHaveBeenCalled()
     await waitFor(() =>
       expect(screen.queryByTestId('migrate-confirm-row-models')).not.toBeInTheDocument()
     )
@@ -168,7 +172,7 @@ describe('SettingsPage', () => {
     expect(screen.queryByTestId('migrate-confirm-row-exports')).not.toBeInTheDocument()
   })
 
-  it('用户数据目录行 migrate-data 两步确认后迁移整个 userData 并 toast 重启/清理提示', async () => {
+  it('用户数据目录行 migrate-data 两步确认后迁移整个 userData，toast 后立即自动重启', async () => {
     const aurora = stubAurora()
     render(<SettingsPage />)
     fireEvent.click(screen.getByTestId('migrate-data'))
@@ -186,8 +190,36 @@ describe('SettingsPage', () => {
         '已迁移到 D:/aurora/migrated-userData，重启后生效并将清理旧数据。'
       )
     )
+    // Rider X3：迁移成功 toast 后立即调用 app:relaunch（旧位置的漂移窗口归零）
+    await waitFor(() => expect(aurora.app.relaunch).toHaveBeenCalledTimes(1))
     await waitFor(() =>
       expect(screen.queryByTestId('migrate-confirm-row-data')).not.toBeInTheDocument()
+    )
+  })
+
+  it('userData 迁移成功但自动重启调用失败 → 回退既有「重启后生效」手动提示', async () => {
+    const aurora = stubAurora()
+    aurora.app.relaunch.mockRejectedValueOnce(new Error('relaunch unavailable'))
+    render(<SettingsPage />)
+
+    fireEvent.click(screen.getByTestId('migrate-data'))
+    fireEvent.click(screen.getByTestId('migrate-apply-data'))
+
+    await waitFor(() => expect(aurora.app.relaunch).toHaveBeenCalledTimes(1))
+    // 迁移结果保留：toast 回退为手动重启提示（既有文案）
+    await waitFor(() => expect(useToastStore.getState().message).toBe('重启后生效'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('migrate-confirm-row-data')).not.toBeInTheDocument()
+    )
+  })
+
+  it('用户数据行展示当前 userData 根（迁移单元）并标注 aurora/ 子目录说明', async () => {
+    render(<SettingsPage />)
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-user-data-dir')).toHaveTextContent(PATHS.userDataDir)
+    )
+    expect(screen.getByTestId('settings-user-data-note')).toHaveTextContent(
+      '数据位于其下的 aurora/ 子目录'
     )
   })
 

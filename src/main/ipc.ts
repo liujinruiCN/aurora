@@ -110,7 +110,7 @@ export interface SettingsMigrateDeps {
  *   并递归复制 → 复制成功后才 patch settings.storage.<kind>Dir；
  * - userData：migrateUserData 整树复制当前 userData（含 aurora/ 子目录、旧 cache、导出、
  *   模型——不再有旧缓存并入特例，整树原样复制）+ 完整性抽查 → **全部成功后才写注册表**：
- *   先 `DataRoot`（新位置）后 `CleanupOld`（旧 userData，下次启动 rmdir 清理）；
+ *   先 `DataRoot`（新位置）后 `CleanupOld`（旧 userData，下次启动 fs.rm 清理）；
  *   不 patch settings（位置以注册表为准）；
  * 均返回 `{needRestart:true,target}`；复制/抽查失败直接拒绝，运行态与注册表均保持原状。
  * 复制失败时 migrate 实现会尽力删除本次创建/验证为空的目标目录（可重试）；
@@ -157,6 +157,24 @@ export function bindSettingsMigrate(ipc: IpcHandleLike, deps: SettingsMigrateDep
 
 export function bindApp(ipc: IpcHandleLike, info: AppInfo): void {
   ipc.handle(IPC.appInfo, () => info)
+}
+
+/** relaunch/exit 的最小 app 结构（生产 = electron app；测试注入桩） */
+export interface RelaunchLike {
+  relaunch(): void
+  exit(code: number): void
+}
+
+/**
+ * app:relaunch（Rider v0.1.3）：userData 迁移成功后的自动重启——
+ * `app.relaunch()` 排定新实例，`app.exit(0)` 立即优雅退出（不等窗口关闭流程，
+ * 避免渲染层在退出前继续写旧位置）。无入参、无返回值语义（进程随即退出）。
+ */
+export function bindAppRelaunch(ipc: IpcHandleLike, app: RelaunchLike): void {
+  ipc.handle(IPC.appRelaunch, () => {
+    app.relaunch()
+    app.exit(0)
+  })
 }
 
 /**

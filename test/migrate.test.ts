@@ -260,12 +260,12 @@ describe('migrateUserData（Plan 7 R / Rulings W1+W2）', () => {
     )
   })
 
-  it('复制“成功”但没有数据落盘（抽查失败）→ 拒绝并清理目标，注册表前置不满足', async () => {
+  it('复制“成功”但目标无任何文件（注入 no-op cp）→ 拒绝并清理目标，注册表前置不满足', async () => {
     const current = join(root, 'userData')
     const target = join(root, 'empty-copy-target')
     await seedUserData(current)
 
-    // 注入 no-op cp：fs 层不抛错，但目标既无 settings.json 也无 aurora/ → 抽查失败
+    // 注入 no-op cp：fs 层不抛错，但目标树 0 文件且无 aurora/ → 抽查失败
     await expect(
       migrateUserData({ currentUserData: current, target }, { cp: async () => undefined })
     ).rejects.toThrow('user data copy verification failed')
@@ -276,7 +276,7 @@ describe('migrateUserData（Plan 7 R / Rulings W1+W2）', () => {
     )
   })
 
-  it('仅有 settings.json（无 aurora/）也视为有效数据树（标志物任一即可）', async () => {
+  it('目标树有任意文件即视为有效（不再要求根级 settings.json 标志物）', async () => {
     const current = join(root, 'flat-user-data')
     const target = join(root, 'flat-target')
     await mkdir(current, { recursive: true })
@@ -286,6 +286,18 @@ describe('migrateUserData（Plan 7 R / Rulings W1+W2）', () => {
       filesCopied: 1
     })
     expect(await readFile(join(target, 'settings.json'), 'utf8')).toBe('{}')
+  })
+
+  it('仅有 Chromium 根文件（Preferences，无 aurora/）也视为有效（文件计数 > 0）', async () => {
+    const current = join(root, 'chromium-only-user-data')
+    const target = join(root, 'chromium-target')
+    await mkdir(current, { recursive: true })
+    await writeFile(join(current, 'Preferences'), '{}')
+
+    await expect(migrateUserData({ currentUserData: current, target })).resolves.toEqual({
+      filesCopied: 1
+    })
+    expect(await readFile(join(target, 'Preferences'), 'utf8')).toBe('{}')
   })
 })
 

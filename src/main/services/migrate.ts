@@ -123,11 +123,16 @@ function isInside(parent: string, child: string): boolean {
 }
 
 /**
- * 复制后完整性抽查：目标根至少出现 settings.json 或 aurora/ 子目录
- * （数据树标志物；两者皆无说明 fs.cp 实际没有产出数据，不能写注册表）。
+ * 目标树文件数（walk；目标缺失或复制无产出 → 0）。
+ * 完整性抽查用它替代根级 settings.json 标志物：settings 实际位于 `aurora/` 子目录，
+ * 根级 settings.json 只是虚构标志物。
  */
-function hasUserDataMarkers(dir: string): boolean {
-  return existsSync(join(dir, 'settings.json')) || existsSync(join(dir, 'aurora'))
+async function countFilesOrZero(dir: string): Promise<number> {
+  try {
+    return await countFiles(dir)
+  } catch {
+    return 0
+  }
 }
 
 /**
@@ -140,6 +145,7 @@ function hasUserDataMarkers(dir: string): boolean {
  *   当前树在目标内一律拒绝——双向嵌套都会让 fs.cp 递归自复制。
  * - 复制或抽查失败时尽力删除本次创建/验证为空的目标，保证可重试；源始终原样保留
  *   （复制而非移动；旧目录由下次启动的 CleanupOld 清理）。
+ * - 抽查口径（Rider v0.1.3）：`<target>/aurora` 存在，或目标树实际文件数 > 0。
  */
 export async function migrateUserData(
   input: UserDataMigrationInput,
@@ -175,9 +181,12 @@ export async function migrateUserData(
   try {
     await mkdir(targetAbs, { recursive: true })
     await (io.cp ?? cp)(currentAbs, targetAbs, { recursive: true })
-    // 注册表绝不能指向一份没有数据落盘的目录：复制「成功」但抽查失败同样按失败处理
-    if (!hasUserDataMarkers(targetAbs)) {
-      throw new Error('user data copy verification failed (no settings.json or aurora/ in target)')
+    // 注册表绝不能指向一份没有数据落盘的目录：`<target>/aurora` 存在（数据子树）或
+    // 目标实际落有任意文件（walk 目标计数 > 0）即视为复制成功；复制「成功」但目标
+    // 空无一物同样按失败处理，绝不写注册表。
+    const targetFiles = await countFilesOrZero(targetAbs)
+    if (targetFiles === 0 && !existsSync(join(targetAbs, 'aurora'))) {
+      throw new Error('user data copy verification failed (no files copied to target)')
     }
   } catch (err) {
     // 目标必为本次创建或已验证为空：整次迁移失败删除半成品，保证同一路径可重试；

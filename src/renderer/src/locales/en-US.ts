@@ -277,6 +277,7 @@ const enUS = {
       modelsDir: 'Models directory',
       exportsDir: 'Exports directory',
       userDataDir: 'User data directory',
+      userDataNote: 'Data lives in the aurora/ subfolder under it',
       openDir: 'Open folder',
       openDirFailed: 'Could not open the folder: {{error}}',
       migrate: 'Migrate',

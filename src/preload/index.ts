@@ -39,6 +39,7 @@ const api: AuroraApi = {
     info: () => ipcRenderer.invoke(IPC.appInfo),
     paths: () => ipcRenderer.invoke(IPC.appPaths),
     openDir: (path) => ipcRenderer.invoke(IPC.appOpenDir, path),
+    relaunch: () => ipcRenderer.invoke(IPC.appRelaunch),
     onOpenFile: (cb) => {
       openFileSubs.add(cb)
       if (pendingOpenFile !== null) {

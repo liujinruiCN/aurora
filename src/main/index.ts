@@ -7,6 +7,7 @@ import { fromMediaUrl } from '@shared/media-url'
 import {
   bindApp,
   bindAppPaths,
+  bindAppRelaunch,
   bindCache,
   bindDialog,
   bindDialogSave,
@@ -68,17 +69,20 @@ protocol.registerSchemesAsPrivileged([
 
 // Dev/e2e only: let unpackaged runs point userData at a disposable temp dir (hermetic settings).
 // Packaged builds deliberately ignore the variable so a stray env cannot redirect user data.
-if (!app.isPackaged && process.env['AURORA_USER_DATA']) {
-  app.setPath('userData', process.env['AURORA_USER_DATA'])
+// envActive 同时是注册表方案的唯一总开关（Rider v0.1.3）：dev/e2e 钩子激活时下方注册表
+// 引导与启动清理整段跳过——测试运行绝不读写真实 HKCU。
+const envActive = !app.isPackaged && !!process.env['AURORA_USER_DATA']
+if (envActive) {
+  app.setPath('userData', process.env['AURORA_USER_DATA'] as string)
 }
 
 /**
  * Plan 7 R（Ruling W1）：用户数据位置记录在 HKCU\Software\Aurora\DataRoot，必须在
  * app ready 之前应用（Chromium 在 ready 时按 userData 建 profile）。AURORA_USER_DATA
- * （dev/e2e）优先且完全跳过注册表：测试运行绝不读写真实 HKCU。
+ * （envActive，dev/e2e）优先且完全跳过注册表。
  */
 let registryOps: RegistryOps | null = null
-if (!process.env['AURORA_USER_DATA']) {
+if (!envActive) {
   registryOps = createRegistryOps()
   const override = resolveUserDataOverride(app.getPath('userData'), registryOps)
   if (override !== null) {
@@ -176,6 +180,8 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
       isDev
     })
+    // Rider v0.1.3：userData 迁移成功后渲染层调用 app:relaunch 自动重启（relaunch+exit）
+    bindAppRelaunch(ipcMain, app)
     // 标题栏按钮主题适配（Plan 6 T2）：渲染层 applyTheme 切换主题后同步原生覆盖层配色
     bindWindow(ipcMain, { windows: () => BrowserWindow.getAllWindows() })
     const binsDir = resolveBinsDir(app.isPackaged, app.getAppPath(), process.resourcesPath)
@@ -230,10 +236,11 @@ if (!app.requestSingleInstanceLock()) {
       }
     })
     // 存储设置（T7）：三目录 + 白名单目录打开（模型目录可能尚未创建，打开前补建）
-    // Plan 7 T1：userDataDir 修正为解析后的数据根（此前误显示 Electron userData）；
+    // Plan 7 T1 + Rider v0.1.3：userDataDir 展示当前 userData 根本身（迁移单元；
+    // 数据位于其下的 aurora/ 子目录），此前误显示 Electron 默认目录或 dataRoot。
     // openDir 白名单由 Object.values(paths) 派生，自动包含 resolved 路径。
     bindAppPaths(ipcMain, {
-      paths: { modelsDir, exportsDir, userDataDir: dataRoot },
+      paths: { modelsDir, exportsDir, userDataDir: app.getPath('userData') },
       shell,
       mkdir: async (path) => {
         await mkdir(path, { recursive: true })
@@ -320,11 +327,11 @@ if (!app.requestSingleInstanceLock()) {
       })
     }
     const win = createWindow()
-    // Plan 7 R（Ruling W2）：迁移后的首次启动在新 userData 运行，此时异步清理旧目录
-    // （重启前旧 profile 的锁文件已释放）。AURORA_USER_DATA 场景 registryOps 为 null，
-    // 整段逻辑跳过；rmdir 成功（exit 0）后才清 CleanupOld，失败保留记录下次启动重试，
-    // 不阻塞启动。
-    if (registryOps) {
+    // Plan 7 R（Ruling W2 + Rider v0.1.3）：迁移后的首次启动在新 userData 运行，此时
+    // 异步清理旧目录（重启前旧 profile 的锁文件已释放）。fs.rm 带 maxRetries 宽限；
+    // 删除成功后才清 CleanupOld，失败保留记录下次启动重试，不阻塞启动。
+    // envActive（dev/e2e）场景 registryOps 为 null，整段逻辑跳过。
+    if (!envActive && registryOps) {
       void runPendingCleanup(registryOps, { currentUserData: app.getPath('userData') }).catch(
         (err: unknown) => {
           console.warn(`[aurora] pending user data cleanup error: ${String(err)}`)

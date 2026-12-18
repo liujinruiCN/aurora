@@ -274,6 +274,7 @@ const zhCN = {
       modelsDir: '模型目录',
       exportsDir: '导出目录',
       userDataDir: '用户数据目录',
+      userDataNote: '数据位于其下的 aurora/ 子目录',
       openDir: '打开目录',
       openDirFailed: '无法打开目录：{{error}}',
       migrate: '迁移',

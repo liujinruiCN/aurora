@@ -116,6 +116,8 @@ export default function SettingsPage(): React.JSX.Element {
   /**
    * 第二步：主进程弹目录框 → 递归复制到空目标 → 写 settings（userData 写注册表位置记录）。
    * 取消（对话框/参数）静默收起；成功 toast 目标路径并提示重启（运行时服务仍用旧目录）。
+   * Rider v0.1.3：kind='userData' 成功后立即 `app:relaunch` 自动重启——消除「旧位置
+   * 继续写入 → 重启丢失」的漂移窗口；relaunch 调用失败回退既有「重启后生效」手动提示。
    */
   const migrateDir = async (kind: StorageKind): Promise<void> => {
     setMigrating(true)
@@ -127,6 +129,14 @@ export default function SettingsPage(): React.JSX.Element {
             path: result.target
           })
         )
+        if (kind === 'userData') {
+          try {
+            await window.aurora.app.relaunch()
+          } catch {
+            // 自动重启失败：保留迁移结果，提示手动重启（既有文案）
+            useToastStore.getState().show(t('settings.restartHint'))
+          }
+        }
       }
     } catch (err) {
       useToastStore.getState().show(t('settings.migrateFailed', { error: errorMessage(err) }))
@@ -273,6 +283,14 @@ export default function SettingsPage(): React.JSX.Element {
                     </Button>
                   )}
                 </div>
+                {row.key === 'userData' && (
+                  <p
+                    data-testid="settings-user-data-note"
+                    className="text-[10px] text-faint"
+                  >
+                    {t('settings.userDataNote')}
+                  </p>
+                )}
                 {row.migrateKind !== undefined && row.migrateKind === confirming && (
                   <div
                     data-testid={`migrate-confirm-row-${migrateBase}`}

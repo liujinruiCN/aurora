@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   bindAppPaths,
+  bindAppRelaunch,
   bindCache,
   bindDialog,
   bindLibraryQueries,
@@ -459,10 +460,34 @@ describe('bindSettingsMigrate kind=userData（Plan 7 R 整树迁移 + 注册表�
     }
   })
 
-  it('复制“成功”但抽查失败（无 settings.json/aurora）：拒绝、清理目标、注册表零调用', async () => {
+  it('复制“成功”但目标无任何文件（注入 no-op 迁移）→ 拒绝、注册表零调用', async () => {
+    const ipc = fakeIpc()
+    const order: string[] = []
+    const dialog = fakeDialog('E:/aurora-user-data')
+    const settings = fakeSettings(order)
+    const registry = fakeRegistry(order)
+    // 目标落盘空无一物：迁移层抽查拒绝（服务级细节见 migrate.test.ts）
+    const migrateUserData = vi.fn(async () => {
+      throw new Error('user data copy verification failed (no files copied to target)')
+    })
+    bindSettingsMigrate(ipc, {
+      settings,
+      dialog,
+      currentDirs,
+      userData: context,
+      registry: registry.ops,
+      migrateUserData
+    })
+
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).rejects.toThrow(
+      'user data copy verification failed'
+    )
+    expect(order).toEqual([])
+  })
+
+  it('仅有 Chromium 根文件（无 aurora/）的 userData 也视为有效（Rider：目标文件计数 > 0）', async () => {
     const tmpRoot = await mkdtemp(join(tmpdir(), 'aurora-ipc-sanity-'))
     try {
-      // 只有 Chromium 文件的 userData：复制成功但缺数据标志物
       const userData = join(tmpRoot, 'userData')
       const target = join(tmpRoot, 'new-user-data')
       await mkdir(userData, { recursive: true })
@@ -471,8 +496,7 @@ describe('bindSettingsMigrate kind=userData（Plan 7 R 整树迁移 + 注册表�
       const ipc = fakeIpc()
       const dialog = fakeDialog(target)
       const settings = fakeSettings([])
-      const order: string[] = []
-      const registry = fakeRegistry(order)
+      const registry = fakeRegistry([])
       bindSettingsMigrate(ipc, {
         settings,
         dialog,
@@ -481,15 +505,41 @@ describe('bindSettingsMigrate kind=userData（Plan 7 R 整树迁移 + 注册表�
         registry: registry.ops
       })
 
-      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).rejects.toThrow(
-        'user data copy verification failed'
-      )
-      // 抽查失败按复制失败处理：目标清理、注册表从未写过
-      await expect(readFile(join(target, 'Preferences'), 'utf8')).rejects.toThrow()
-      expect(order).toEqual([])
+      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).resolves.toEqual({
+        canceled: false,
+        needRestart: true,
+        target,
+        copiedFiles: 1
+      })
+      expect(await readFile(join(target, 'Preferences'), 'utf8')).toBe('{}')
+      expect(registry.values).toEqual({
+        [REG_VALUE_DATA_ROOT]: target,
+        [REG_VALUE_CLEANUP_OLD]: userData
+      })
     } finally {
       await rm(tmpRoot, { recursive: true, force: true })
     }
+  })
+})
+
+describe('bindAppRelaunch（Rider X3：迁移成功后自动重启）', () => {
+  it('app:relaunch 无入参：先 relaunch 再 exit(0)', async () => {
+    const ipc = fakeIpc()
+    const calls: string[] = []
+    const app = {
+      relaunch: vi.fn(() => {
+        calls.push('relaunch')
+      }),
+      exit: vi.fn((code: number) => {
+        calls.push(`exit:${code}`)
+      })
+    }
+    bindAppRelaunch(ipc, app)
+
+    await expect(ipc.invoke(IPC.appRelaunch)).resolves.toBeUndefined()
+    expect(app.relaunch).toHaveBeenCalledTimes(1)
+    expect(app.exit).toHaveBeenCalledWith(0)
+    expect(calls).toEqual(['relaunch', 'exit:0'])
   })
 })
 

@@ -1,6 +1,7 @@
-import { execFile, execFileSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { isAbsolute, join, normalize, resolve } from 'node:path'
+import { rm } from 'node:fs/promises'
+import { isAbsolute, join, normalize, relative, resolve } from 'node:path'
 
 /**
  * 用户数据位置（Plan 7 R / Rulings W1+W2——取代旧的指针文件方案）：
@@ -9,13 +10,13 @@ import { isAbsolute, join, normalize, resolve } from 'node:path'
  * - 启动最早期（app ready 之前）读 `DataRoot` 并 `app.setPath('userData', 值)`：
  *   迁移后默认目录不留任何文件，仅注册表保留一条位置记录（唯一的系统集成）。
  * - 校验：绝对路径 + 目标存在且是目录；缺失/非法值 → 忽略并回退默认 userData
- *   （非法但已设置的值 console.warn，指针文件时代用户可自诊断）。
- * - 迁移：复制整个 userData 树 → 写 DataRoot → 写 CleanupOld → 重启；下次启动在新根
- *   运行时异步 `rmdir /s /q` 清理旧目录（重启后旧 profile 的锁文件自然释放），rmdir
- *   成功（exit 0）后才删除 CleanupOld；失败保留记录（告警），下次启动自动重试。
+ *   （非法但已设置的值 console.warn，用户可自诊断）。
+ * - 迁移：复制整个 userData 树 → 写 DataRoot → 写 CleanupOld → 自动重启；下次启动在新根
+ *   运行时异步 `fs.rm` 清理旧目录（重启后旧 profile 的锁文件自然释放，maxRetries 宽限），
+ *   删除成功后才删除 CleanupOld；失败保留记录（告警），下次启动自动重试。
  *   任何失败都不得先写注册表（复制成功是写入的前置）。
  * - AURORA_USER_DATA（dev/e2e）优先且完全跳过注册表：本模块的函数在测试中一律注入
- *   假 exec/spawn，绝不触碰真实 HKCU。
+ *   假 exec/fsRm，绝不触碰真实 HKCU。
  */
 
 export const REG_KEY = 'HKCU\\Software\\Aurora'
@@ -24,7 +25,7 @@ export const REG_VALUE_CLEANUP_OLD = 'CleanupOld'
 
 /** 注册表读写端口（生产 = createRegistryOps；测试注入假实现，绝不触碰真实 HKCU） */
 export interface RegistryOps {
-  /** 读 REG_SZ 值；缺失/读取失败/输出不可解析 → null */
+  /** 读 REG_SZ / REG_EXPAND_SZ 值；缺失/读取失败/输出不可解析 → null */
   query(name: string): string | null
   /** 写 REG_SZ 值（建键 + /f 覆盖）；失败仅告警，不抛出 */
   set(name: string, value: string): void
@@ -35,7 +36,8 @@ export interface RegistryOps {
 /** `reg query` 成功输出里的值行：`    DataRoot    REG_SZ    D:\Aurora`（空白容忍） */
 function parseRegValue(output: string, name: string): string | null {
   for (const line of output.split(/\r?\n/)) {
-    const match = /^\s*(\S+)\s+REG_SZ\s+(.*)$/.exec(line)
+    // Rider v0.1.3：手改注册表可能写入 REG_EXPAND_SZ，两种字符串类型都接受
+    const match = /^\s*(\S+)\s+REG_(?:SZ|EXPAND_SZ)\s+(.*)$/.exec(line)
     if (match === null) continue
     if (match[1]?.toLowerCase() !== name.toLowerCase()) continue
     const value = match[2]?.trim() ?? ''
@@ -45,13 +47,60 @@ function parseRegValue(output: string, name: string): string | null {
 }
 
 /**
- * reg.exe 后端（参数一律 argv 数组，避免 shell 拼接；windowsHide 防黑框）。
+ * 同步命令执行端口（execFileSync 子集）。`windowsVerbatimArguments` 是 spawnSync 的
+ * 运行时选项，但 @types/node 的 ExecFileSyncOptions 未收录，这里自行扩展；
+ * 单测注入假实现，绝不触碰真实 HKCU。
+ */
+export type ExecFileSyncLike = (
+  file: string,
+  args: string[],
+  options: {
+    encoding: 'utf8'
+    windowsHide?: boolean
+    windowsVerbatimArguments?: boolean
+    /** stderr 不继承：reg 缺失值的英文 ERROR 行不应污染应用日志 */
+    stdio?: ['ignore', 'pipe', 'ignore']
+  }
+) => string
+
+const defaultExec = execFileSync as unknown as ExecFileSyncLike
+
+export interface RegistryOpsOptions {
+  /** 注册表键（默认生产键；集成测试用 `HKCU\\Software\\AuroraTestIt` 避免污染） */
+  key?: string
+  /** 命令执行器（默认 execFileSync） */
+  exec?: ExecFileSyncLike
+}
+
+/** 键白名单：内部常量形态（HKCU\Software\<Name>），把注入面锁死在常量上 */
+const SAFE_KEY = /^HKCU\\Software\\[A-Za-z0-9_]+$/i
+/** 值名白名单（DataRoot / CleanupOld 等内部常量） */
+const SAFE_VALUE_NAME = /^[A-Za-z0-9_]+$/
+
+/**
+ * reg.exe 后端。
+ * - set/remove：参数一律 argv 数组（reg add/delete），不经过 shell；
+ * - query：**必须经 cmd.exe + chcp 65001**——reg.exe 的管道输出沿用控制台代码页
+ *   （简中系统 cp936），直接 `encoding:'utf8'` 解码中文路径会变乱码；cmd 先切 UTF-8
+ *   再 reg query，stdout 即为 UTF-8。命令串含 `&` 串联与内嵌引号，必须作为 cmd /c 的
+ *   **单个参数**传递，并开 `windowsVerbatimArguments`（Node 默认 argv 转义会把内嵌
+ *   `"` 变成 `\"`，cmd 不认反斜杠转义 → 解析失败）；键/值名经白名单断言，无注入面。
  * query 失败 → null；set/remove 失败 → 告警/no-op（迁移主流程不因注册表权限崩溃）。
  */
-export function createRegistryOps(exec: typeof execFileSync = execFileSync): RegistryOps {
-  const run = (args: string[]): string | null => {
+export function createRegistryOps(options: RegistryOpsOptions = {}): RegistryOps {
+  const key = options.key ?? REG_KEY
+  const exec = options.exec ?? defaultExec
+  if (!SAFE_KEY.test(key)) throw new Error(`invalid registry key: ${key}`)
+  const assertName = (name: string): void => {
+    if (!SAFE_VALUE_NAME.test(name)) throw new Error(`invalid registry value name: ${name}`)
+  }
+  const runReg = (args: string[]): string | null => {
     try {
-      const out = exec('reg', args, { encoding: 'utf8', windowsHide: true })
+      const out = exec('reg', args, {
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore']
+      })
       return typeof out === 'string' ? out : String(out)
     } catch {
       return null
@@ -59,26 +108,46 @@ export function createRegistryOps(exec: typeof execFileSync = execFileSync): Reg
   }
   return {
     query(name) {
-      const out = run(['query', REG_KEY, '/v', name])
-      return out === null ? null : parseRegValue(out, name)
+      assertName(name)
+      const command = `chcp 65001>nul & reg query "${key}" /v ${name}`
+      try {
+        const out = exec('cmd', ['/d', '/s', '/c', command], {
+          encoding: 'utf8',
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+          stdio: ['ignore', 'pipe', 'ignore']
+        })
+        return parseRegValue(typeof out === 'string' ? out : String(out), name)
+      } catch {
+        return null
+      }
     },
     set(name, value) {
-      const out = run(['add', REG_KEY, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
-      if (out === null) console.warn(`[aurora] registry write failed: ${REG_KEY}\\${name}`)
+      assertName(name)
+      const out = runReg(['add', key, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
+      if (out === null) console.warn(`[aurora] registry write failed: ${key}\\${name}`)
     },
     remove(name) {
-      run(['delete', REG_KEY, '/v', name, '/f'])
+      assertName(name)
+      runReg(['delete', key, '/v', name, '/f'])
     }
   }
 }
 
 /** 路径比较口径：Windows 大小写不敏感（resolve 消除尾分隔符/相对段） */
+function comparable(path: string): string {
+  const abs = resolve(path)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
+
 function samePath(a: string, b: string): boolean {
-  const left = resolve(a)
-  const right = resolve(b)
-  return process.platform === 'win32'
-    ? left.toLowerCase() === right.toLowerCase()
-    : left === right
+  return comparable(a) === comparable(b)
+}
+
+/** child 是否位于 parent 树内（不含相等：相等由 samePath 单独判定） */
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(comparable(parent), comparable(child))
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
 }
 
 function isExistingDirectory(path: string): boolean {
@@ -115,32 +184,25 @@ export function resolveUserDataOverride(
 }
 
 export interface CleanupDeps {
-  /** 当前（新）userData：待清理目录与它相同时绝不删除 */
+  /** 当前（新）userData：待清理目录与它相同/是其祖先时绝不删除 */
   currentUserData: string
-  /** AURORA_USER_DATA 钩子场景整体跳过（由调用方传入，便于测试） */
-  skip?: boolean
-  /** 异步执行器（默认 execFile('cmd', ...)，不 detached；resolve 视同 exit 0，reject 视为失败） */
-  spawn?: (command: string, args: string[]) => Promise<void>
+  /** 递归删除执行器（默认 fs.rm recursive/force + 重试；注入用于测试） */
+  fsRm?: (path: string) => Promise<void>
 }
 
-/** 默认执行器：cmd /c rmdir /s /q（非 detached；exit 0 resolve，非 0/启动失败 reject） */
-export function spawnRmdir(command: string, args: string[]): Promise<void> {
-  return new Promise((resolvePromise, reject) => {
-    execFile(command, args, { windowsHide: true }, (err) => {
-      if (err) reject(err)
-      else resolvePromise()
-    })
-  })
+/** 默认执行器：fs.rm recursive+force，maxRetries=5/retryDelay=200ms（Windows 锁文件宽限） */
+export function removeTree(path: string): Promise<void> {
+  return rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
 
 /**
- * 启动异步清理（W2）：CleanupOld 存在且为绝对路径、≠当前 userData、目录仍存在时
- * `cmd /c rmdir /s /q <old>`；**仅在 rmdir 成功（exit 0）后**删除 CleanupOld——失败
- * （目录被占用/权限不足等）保留记录并告警，下次启动自动重试，旧目录不残留。skip
- * （AURORA_USER_DATA）时完全不读注册表。本函数不抛错。
+ * 启动异步清理（W2）：CleanupOld 存在且为绝对路径、≠当前 userData、**不是**当前根的
+ * 祖先目录、目录仍存在时 `fs.rm(recursive, force, maxRetries:5, retryDelay:200)`；
+ * **仅在删除成功后才**删除 CleanupOld——失败（目录被占用/权限不足等）保留记录并告警，
+ * 下次启动自动重试，旧目录不残留。祖先守卫：记录若指向当前根的上层目录（手改注册表
+ * 配置异常），删除会连当前数据一起抹掉 → 只消费记录绝不删除。本函数不抛错。
  */
 export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Promise<void> {
-  if (deps.skip === true) return
   const raw = ops.query(REG_VALUE_CLEANUP_OLD)
   if (raw === null) return
   const old = raw.trim()
@@ -156,6 +218,13 @@ export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Pr
   const normalized = normalize(old)
   if (samePath(normalized, deps.currentUserData)) {
     // 防御：记录与当前根相同（配置异常）时绝不删除正在使用的目录
+    console.warn(`[aurora] stale user data cleanup skipped (same as current root): ${normalized}`)
+    ops.remove(REG_VALUE_CLEANUP_OLD)
+    return
+  }
+  if (isInside(normalized, deps.currentUserData)) {
+    // 防御：记录是当前根的上层目录（如 %APPDATA%\Roaming）——删除会级联抹掉当前数据
+    console.warn(`[aurora] stale user data cleanup skipped (ancestor of current root): ${normalized}`)
     ops.remove(REG_VALUE_CLEANUP_OLD)
     return
   }
@@ -164,11 +233,11 @@ export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Pr
     ops.remove(REG_VALUE_CLEANUP_OLD)
     return
   }
-  const spawn = deps.spawn ?? spawnRmdir
+  const fsRm = deps.fsRm ?? removeTree
   try {
-    await spawn('cmd', ['/c', 'rmdir', '/s', '/q', normalized])
+    await fsRm(normalized)
   } catch (err) {
-    // Rider：rmdir 非 0 退出/执行失败时**保留** CleanupOld——旧目录仍在，下次启动
+    // Rider：删除失败（占用/权限）时**保留** CleanupOld——旧目录仍在，下次启动
     // 自动重试；失败不阻塞启动，告警留待诊断。
     console.warn(
       `[aurora] old user data cleanup failed, will retry next boot (${normalized}): ${(err as Error).message}`
@@ -176,7 +245,7 @@ export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Pr
     return
   }
   console.info(`[aurora] old user data removed: ${normalized}`)
-  // 仅 rmdir 成功（exit 0）后才消费记录
+  // 仅删除成功后才消费记录
   ops.remove(REG_VALUE_CLEANUP_OLD)
 }
 
