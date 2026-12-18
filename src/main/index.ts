@@ -28,6 +28,7 @@ import {
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createCacheService } from './services/cache'
+import { deriveDataPaths } from './services/data-root'
 import { createLibraryService } from './services/library'
 import { createMediaService } from './services/media'
 import { resolveStorageDirs } from './services/migrate'
@@ -108,8 +109,18 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.whenReady().then(async () => {
-    const auroraDir = join(app.getPath('userData'), 'aurora')
-    const settings = createSettingsService(auroraDir)
+    // Plan 7 T1（Rulings V1+V2）：数据根经 <userData>/aurora/data-root.json 指针解析，
+    // 一切持久化路径（settings/模型/导出/记录库/practice/缓存）以 dataRoot 为基；
+    // AURORA_USER_DATA（dev/e2e）只重定向 userData，默认根随之派生，钩子语义不变。
+    // 指针损坏或目标缺失时 deriveDataPaths 回退默认根并 console.warn。
+    const {
+      dataRoot,
+      cacheDir,
+      modelsDir: defaultModelsDir,
+      exportsDir: defaultExportsDir,
+      libraryDir
+    } = deriveDataPaths(app.getPath('userData'))
+    const settings = createSettingsService(dataRoot)
     bindSettings(ipcMain, settings, {
       // Plan 6 T9：settings patch 后广播完整 settings（渲染层 store 同步、
       // e2e 直接 patch onboardingDone 亦能让向导遮罩自动卸载）
@@ -123,18 +134,16 @@ if (!app.requestSingleInstanceLock()) {
     // 后续播种/模型管理/识别/TTS/路径卡全部共用这一份解析结果。
     const initialSettings = await settings.get()
     const { modelsDir, exportsDir } = resolveStorageDirs(initialSettings.storage, {
-      // dev 直接读仓库 resources/models；打包态用 userData 模型目录（可被迁移覆盖）
-      modelsDir: app.isPackaged
-        ? join(auroraDir, 'models')
-        : join(app.getAppPath(), 'resources', 'models'),
-      exportsDir: join(auroraDir, 'exports')
+      // dev 直接读仓库 resources/models；打包态用 dataRoot 模型目录（可被迁移覆盖）
+      modelsDir: app.isPackaged ? defaultModelsDir : join(app.getAppPath(), 'resources', 'models'),
+      exportsDir: defaultExportsDir
     })
     bindSettingsMigrate(ipcMain, {
       settings,
       dialog,
       currentDirs: { models: modelsDir, exports: exportsDir }
     })
-    const practice = createPracticeService(auroraDir)
+    const practice = createPracticeService(dataRoot)
     bindPractice(ipcMain, practice)
     bindApp(ipcMain, {
       name: 'Aurora',
@@ -156,9 +165,9 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     // 材料库/识别管线（单实例：索引缓存进程内共享，T6/T9 复用同一 library）
-    const cacheDir = join(app.getPath('userData'), 'cache')
-    // 设置页缓存统计/清理（Plan 6 T7 / Ruling U3）：复用 TTS/识别服务写入的同一
+    // 缓存统计/清理（Plan 6 T7 / Ruling U3）：复用 TTS/识别服务写入的同一
     // cacheDir；统计与清理范围固定为 tts/recognition 两子目录（不触碰模型/导出/库）。
+    // Plan 7 T1（Ruling V1）：cacheDir 归属数据根 <dataRoot>/cache，随数据根迁移。
     bindCache(ipcMain, createCacheService({ cacheDir }))
     // 首次启动播种（Plan 5 T4，阻断项 I2）：打包态把 extraResources/models-seed
     // 随包资产 copy-if-missing 到 userData 模型目录（不覆盖用户资产、marker 后尊重删除）；
@@ -176,7 +185,7 @@ if (!app.requestSingleInstanceLock()) {
         console.info(`[aurora] seeded ${seed.seeded.length} model file(s) on first run`)
       }
     }
-    const libraryDir = join(auroraDir, 'library')
+    // 记录库目录由 boot 推导（<dataRoot>/library），迁移后随数据根走
     const library = createLibraryService(libraryDir)
     bindLibraryUpdate(ipcMain, library)
     // 记录页（T9）：list/getTranscript/setCategory/removeRecord/sourceStatus/revealSource
@@ -196,8 +205,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     })
     // 存储设置（T7）：三目录 + 白名单目录打开（模型目录可能尚未创建，打开前补建）
+    // Plan 7 T1：userDataDir 修正为解析后的数据根（此前误显示 Electron userData）；
+    // openDir 白名单由 Object.values(paths) 派生，自动包含 resolved 路径。
     bindAppPaths(ipcMain, {
-      paths: { modelsDir, exportsDir, userDataDir: app.getPath('userData') },
+      paths: { modelsDir, exportsDir, userDataDir: dataRoot },
       shell,
       mkdir: async (path) => {
         await mkdir(path, { recursive: true })
