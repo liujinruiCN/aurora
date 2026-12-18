@@ -344,6 +344,41 @@ async function probe() {
     client = await CdpClient.connect(target.webSocketDebuggerUrl)
     await client.send('Runtime.enable')
 
+    // 首启向导（Plan 6 T9）：真实 %APPDATA% 首次运行会挂载全屏 onboarding 遮罩，
+    // 后续运行已 onboardingDone=true 则不存在。等 hydrate 完成（仪表盘或向导任一出现）后，
+    // 若 onb-skip 存在 → 与 e2e 同法 patch onboardingDone:true（写入真实 profile，S5 预期），
+    // 再轮询直到遮罩根节点卸载，之后才做既有断言。
+    const onboardState = await client.evaluate(`new Promise((resolvePromise) => {
+      const deadline = Date.now() + 15000
+      const tick = () => {
+        if (document.querySelector('[data-testid="onb-skip"]') !== null) { resolvePromise('overlay'); return }
+        if (document.querySelector('[data-testid="dash-greeting"]') !== null) { resolvePromise('none'); return }
+        if (Date.now() > deadline) { resolvePromise('timeout'); return }
+        setTimeout(tick, 250)
+      }
+      tick()
+    })`)
+    let onboard = String(onboardState)
+    if (onboard === 'overlay') {
+      await client.evaluate('window.aurora.settings.patch({ onboardingDone: true })')
+      const detached = await client.evaluate(`new Promise((resolvePromise) => {
+        const deadline = Date.now() + 15000
+        const tick = () => {
+          if (document.querySelector('[data-testid="onboarding"]') === null) { resolvePromise(true); return }
+          if (Date.now() > deadline) { resolvePromise(false); return }
+          setTimeout(tick, 250)
+        }
+        tick()
+      })`)
+      onboard = detached === true ? 'dismissed' : 'stuck'
+    }
+    record(
+      'probe',
+      '首启向导已处理（存在则 patch onboardingDone 并等待遮罩卸载）',
+      onboard !== 'stuck' && onboard !== 'timeout',
+      `onboarding=${onboard}`
+    )
+
     // 页面基础断言
     const title = await client.evaluate('document.title')
     record('probe', 'document.title === "Aurora"', title === 'Aurora', String(title))
@@ -405,7 +440,9 @@ async function probe() {
     const engines = await client.evaluate('window.aurora.recognition.engines().then((e) => JSON.stringify(e))')
     let ocrStatus = null
     try {
-      const list = JSON.parse(engines)
+      const payload = JSON.parse(engines)
+      // T4 起载荷为 { engines, diarization }（此前为裸数组；两种形状都接受）
+      const list = Array.isArray(payload) ? payload : Array.isArray(payload?.engines) ? payload.engines : []
       ocrStatus = list.find((e) => e.id === 'ocr') ?? null
     } catch {
       // keep null

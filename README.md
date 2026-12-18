@@ -35,8 +35,8 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 
 `npm run dist` 先用 electron-vite 构建，再由 electron-builder 产出 NSIS 安装包（appId `dev.aurora.app`，`oneClick=false` + 可选安装目录）：
 
-- 安装与使用（安装包）：双击 `release/Aurora Setup 0.1.0.exe` → 选择安装目录（默认当前用户，无需管理员）→ 开始菜单 / 桌面快捷方式启动；首次启动自动播种随包模型，装完即离线可用 whisper 识别与 OCR（SenseVoice / MeloTTS / paraformer 在「设置 → 模型管理」按需下载）。
-- 产物：安装包与解包目录都在 `release/`（`release/win-unpacked/` 为可运行目录，安装包为 `release/Aurora Setup 0.1.0.exe`）；均已 gitignore，不进仓库。
+- 安装与使用（安装包）：双击 `release/Aurora Setup 0.1.1.exe` → 选择安装目录（默认当前用户，无需管理员）→ 开始菜单 / 桌面快捷方式启动；首次启动自动播种随包模型，装完即离线可用 whisper 识别与 OCR（SenseVoice / MeloTTS / paraformer 在「设置 → 模型管理」按需下载）。
+- 产物：安装包与解包目录都在 `release/`（`release/win-unpacked/` 为可运行目录，安装包为 `release/Aurora Setup 0.1.1.exe`）；均已 gitignore，不进仓库。
 - 快速环：`npm run dist:dir` 只产出 `release/win-unpacked/`，适合迭代验收（不出安装包）。
 - 打包态验收：`npm run verify:package`（`scripts/verify-package.mjs`）——
   - 静态检查 `win-unpacked`：`resources/bin`（ffmpeg/ffprobe/whisper-cli）、`resources/models-seed`（ggml-base.bin + tessdata 两语）、asarUnpack 的 sherpa worker 三件套与 sherpa-onnx 原生 `.node`/dll、tesseract.js/tesseract.js-core（worker + WASM），以及 app.asar 内的生产依赖；
@@ -83,3 +83,18 @@ OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo
 - `paraformer-zh` 为可选引擎（归档约 950MB，默认不随包、不自动下载）：需在设置页「模型管理」下载或 `fetch-models.mjs paraformer-zh` 获取；未安装时识别页引擎下拉项禁用并提示原因。
 - 不支持 WASAPI 独占「位完美」输出：采用共享模式 + SoXR 高质量重采样（设计上的非目标）。
 - e2e 依赖 `resources/bin` 中已获取的 ffmpeg/ffprobe（teleprompter / journey spec 现场用 ffmpeg 生成测试 wav，播放前探测依赖 ffprobe）；whisper 真实 IT 依赖 whisper-cli 与 ggml-base.bin，缺失时相应用例跳过或失败。
+
+## 更新记录
+
+### v0.1.1
+
+- 品牌图标与安装包图标：Aurora 纸星图标贯通 exe / 安装包 / 窗口 / 侧栏 Logo。
+- 标题栏按钮明暗主题适配：原生最小化/最大化/关闭按钮随主题切换配色。
+- 识别分段：默认按自然句成段，新增「词级切分」开关（每词一段）供卡拉 OK 精细逐词使用。
+- 说话人分离：本地 sherpa diarization，模型约 35MB；就绪后识别默认开启，转写带说话人标记。
+- 删除记录可勾选「同时删除本地导出文件」：连带清理导出与识别文稿。
+- 存储目录迁移：设置页可将模型 / 导出目录复制迁移到新位置（重启后生效）。
+- 设置新增「清除缓存」：一键清理 TTS 与识别的临时缓存并显示占用。
+- 记录页收藏夹式分类管理：按分类浏览材料卡，可多选批量移动分类。
+- 首启新手向导：6 步引导（识别 / 提词器 / 日历 / 分类 / 设置），可跳过。
+- 打包验收覆盖品牌图标：`verify:package` 静态检查品牌资产，打包探针兼容首启向导。
