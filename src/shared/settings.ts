@@ -9,6 +9,8 @@ export interface AppSettings {
     cacheDir: string | null
     exportsDir: string | null
   }
+  /** 首启新手向导已完成（Plan 6 T9）。缺省未设置 → undefined 视为首启；不进 DEFAULT_SETTINGS */
+  onboardingDone?: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {

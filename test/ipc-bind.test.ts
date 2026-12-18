@@ -61,6 +61,40 @@ describe('bindSettings', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('patch 成功后广播 settings:changed 完整快照（Plan 6 T9）', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-'))
+    try {
+      const ipc = fakeIpc()
+      const broadcast = vi.fn()
+      bindSettings(ipc, createSettingsService(dir), { broadcast })
+      await ipc.invoke(IPC.settingsPatch, { onboardingDone: true })
+      expect(broadcast).toHaveBeenCalledTimes(1)
+      const [channel, payload] = broadcast.mock.calls[0] as [string, { onboardingDone: boolean }]
+      expect(channel).toBe(IPC.settingsChanged)
+      expect(payload.onboardingDone).toBe(true)
+      // get 不广播（读路径无副作用）
+      await ipc.invoke(IPC.settingsGet)
+      expect(broadcast).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('patch 失败不广播', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aurora-ipc-'))
+    try {
+      const ipc = fakeIpc()
+      const broadcast = vi.fn()
+      const svc = createSettingsService(dir)
+      vi.spyOn(svc, 'patch').mockRejectedValueOnce(new Error('EACCES'))
+      bindSettings(ipc, svc, { broadcast })
+      await expect(ipc.invoke(IPC.settingsPatch, { theme: 'light' })).rejects.toThrow('EACCES')
+      expect(broadcast).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('bindSettingsMigrate（Plan 6 T6 存储目录迁移）', () => {

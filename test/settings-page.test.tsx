@@ -194,10 +194,13 @@ describe('SettingsPage', () => {
     )
     expect(screen.getByTestId('cache-clear')).toHaveTextContent('清除缓存')
 
-    // 第一步只展开确认文案，不触发清理
+    // 第一步只展开确认文案（T9 rider：说明 TTS 临时语音移除与断链影响），不触发清理
     fireEvent.click(screen.getByTestId('cache-clear'))
     expect(screen.getByTestId('cache-confirm-row')).toHaveTextContent(
-      '将删除 TTS 与识别临时缓存，不影响模型/记录/导出'
+      '将删除 TTS 与识别临时缓存（不影响模型与导出）'
+    )
+    expect(screen.getByTestId('cache-confirm-row')).toHaveTextContent(
+      '将移除 TTS 临时语音文件（相关识别记录的音频源会显示断链，文稿与积分不受影响）'
     )
     expect(aurora.cache.clear).not.toHaveBeenCalled()
 

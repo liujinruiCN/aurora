@@ -22,6 +22,13 @@ const api: AuroraApi = {
   settings: {
     get: () => ipcRenderer.invoke(IPC.settingsGet),
     patch: (partial) => ipcRenderer.invoke(IPC.settingsPatch, partial),
+    onChange: (cb) => {
+      const listener = (_event: unknown, next: Parameters<typeof cb>[0]): void => cb(next)
+      ipcRenderer.on(IPC.settingsChanged, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.settingsChanged, listener)
+      }
+    },
     migrate: (kind) => ipcRenderer.invoke(IPC.settingsMigrate, { kind })
   },
   cache: {

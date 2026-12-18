@@ -62,6 +62,7 @@ test.setTimeout(120_000)
 
 /**
  * 真实用户旅程（Plan 5 T8，单实例串行，hermetic 临时 userData）：
+ * 0. 首启向导（Plan 6 T9）：全新 profile 见 6 步向导 → 下一步 ×5 →「开始使用」→ 遮罩消失；
  * 1. 仪表盘基线：本周卡首次加载（空库 → 落盘空题集 + 缺口提示）、星罐 0；
  * 2. 识别：选 lesson.txt（text 引擎自动适配）→ 完成 toast → 结果面板（3 段 / 新材料）
  *    与 txt+srt 输出落 userData/exports；
@@ -85,6 +86,20 @@ test('用户旅程：识别→提词器练习→积分星罐→记录重进→�
   try {
     app = await electron.launch({ args: ['.'], env: buildEnv(userDataDir) })
     const window = await app.firstWindow()
+
+    // 步骤 0（Plan 6 T9 首启向导）：全新 profile 首窗必须出现 6 步向导——
+    // 逐步走完「下一步 ×5 → 开始使用」，断言遮罩消失后旅程照常（后续流程不受影响）。
+    await expect(window.getByTestId('onb-next')).toBeVisible({ timeout: 20_000 })
+    await expect(window.getByTestId('onb-dot-1')).toHaveAttribute('aria-current', 'step')
+    await expect(window.getByTestId('onb-skip')).toBeVisible()
+    for (let i = 0; i < 5; i++) {
+      await window.getByTestId('onb-next').click()
+    }
+    await expect(window.getByTestId('onb-dot-6')).toHaveAttribute('aria-current', 'step')
+    await expect(window.getByTestId('onb-done')).toBeVisible()
+    await window.getByTestId('onb-done').click()
+    await expect(window.getByTestId('onboarding')).toHaveCount(0, { timeout: 20_000 })
+    await expect(window.getByTestId('onb-skip')).toHaveCount(0)
 
     // e2e 桩：原生打开对话框按 kind 返回固定文件（沿用 teleprompter/recognize spec 的 handler 替换技术）
     await app.evaluate(({ ipcMain }, paths) => {

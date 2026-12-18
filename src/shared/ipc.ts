@@ -17,6 +17,11 @@ import type {
 export const IPC = {
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
+  /**
+   * settings 变更广播（主进程 → 所有窗口，Plan 6 T9）：e2e 直接 patch
+   * onboardingDone 后渲染层 store 经此通道感知并隐藏向导遮罩。
+   */
+  settingsChanged: 'settings:changed',
   /** 存储目录迁移（Plan 6 T6）：dialog 选目标 → 递归复制 → 写 settings → needRestart */
   settingsMigrate: 'settings:migrate',
   /** 缓存统计/清理（Plan 6 T7 / Ruling U3）：范围仅 cache 下 tts/recognition 两子目录 */
@@ -132,6 +137,12 @@ export interface AuroraApi {
   settings: {
     get(): Promise<AppSettings>
     patch(partial: DeepPartial<AppSettings>): Promise<AppSettings>
+    /**
+     * 订阅 settings 变更广播（Plan 6 T9）：任一窗口 patch 成功后主进程广播完整
+     * settings，渲染层 store 借此同步（含 e2e 直接 patch onboardingDone 的场景）。
+     * 返回退订函数。
+     */
+    onChange(cb: (settings: AppSettings) => void): () => void
     /**
      * 迁移模型/导出目录（Plan 6 T6）：原生目录框选目标（必须不存在或为空，
      * 同路径/非空目标拒绝）→ 递归复制 → 写 settings → 提示重启生效。

@@ -110,7 +110,15 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     const auroraDir = join(app.getPath('userData'), 'aurora')
     const settings = createSettingsService(auroraDir)
-    bindSettings(ipcMain, settings)
+    bindSettings(ipcMain, settings, {
+      // Plan 6 T9：settings patch 后广播完整 settings（渲染层 store 同步、
+      // e2e 直接 patch onboardingDone 亦能让向导遮罩自动卸载）
+      broadcast: (channel, payload) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          win.webContents.send(channel, payload)
+        }
+      }
+    })
     // Plan 6 T6（Ruling U2）：启动即解析 settings.storage 的目录覆盖（迁移写入、重启生效），
     // 后续播种/模型管理/识别/TTS/路径卡全部共用这一份解析结果。
     const initialSettings = await settings.get()

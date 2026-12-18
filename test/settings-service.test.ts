@@ -34,4 +34,16 @@ describe('SettingsService', () => {
     expect(out.storage.exportsDir).toBe('D:/exports')
     expect(out.storage.modelsDir).toBeNull()
   })
+
+  it('onboardingDone 可选（Plan 6 T9）：默认未设置，patch 后落盘且新实例可见', async () => {
+    const svc = createSettingsService(dir)
+    // 默认不含该键 → undefined 视为首启（DEFAULT_SETTINGS 不补默认值）
+    expect((await svc.get()).onboardingDone).toBeUndefined()
+    const out = await svc.patch({ onboardingDone: true })
+    expect(out.onboardingDone).toBe(true)
+    const raw = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+    expect(raw.onboardingDone).toBe(true)
+    const svc2 = createSettingsService(dir)
+    expect((await svc2.get()).onboardingDone).toBe(true)
+  })
 })

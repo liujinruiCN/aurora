@@ -8,6 +8,7 @@ import {
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { dismissOnboarding } from './helpers/dismiss-onboarding'
 
 // 与 smoke/teleprompter/recognize 相同：全新 userData，避免持久设置串扰；env 继承后覆盖测试变量。
 function buildEnv(userDataDir: string): Record<string, string> {
@@ -70,6 +71,8 @@ test('活动链路：四篇文本识别 → 分类 → 本周抽题 → 日历�
   try {
     app = await electron.launch({ args: ['.'], env: buildEnv(userDataDir) })
     const window = await app.firstWindow()
+    // 首启向导（Plan 6 T9）：先经 settings patch 关闭，后续断言与点击不被遮罩阻挡
+    await dismissOnboarding(window)
 
     // e2e 桩：原生打开对话框按调用次序返回 a.txt → b.txt → c.txt → d.txt（沿用 recognize spec 队列模式）
     await app.evaluate(({ ipcMain }, paths) => {

@@ -284,7 +284,8 @@ const zhCN = {
       restartHint: '重启后生效',
       cacheLabel: '缓存',
       cacheClear: '清除缓存',
-      cacheConfirm: '将删除 TTS 与识别临时缓存，不影响模型/记录/导出',
+      cacheConfirm:
+        '将删除 TTS 与识别临时缓存（不影响模型与导出）。将移除 TTS 临时语音文件（相关识别记录的音频源会显示断链，文稿与积分不受影响）。',
       cacheCleared: '已释放 {{size}}',
       cacheClearFailed: '清除缓存失败：{{error}}',
       models: '模型管理',
@@ -321,6 +322,32 @@ const zhCN = {
       noteTts:
         'TTS 语音包（MeloTTS 中英）解压到 tts-zh/ 目录备用；桌面 Electron 端受 N-API 限制固定使用系统语音（SAPI），该语音包仅在未来非 Electron 内核生效。',
       logs: '日志'
+    },
+    onboarding: {
+      skip: '跳过',
+      back: '上一步',
+      next: '下一步',
+      done: '开始使用',
+      stepProgress: '第 {{current}} / {{total}} 步',
+      dotLabel: '前往第 {{n}} 步',
+      step1Title: '欢迎来到 Aurora',
+      step1Body:
+        'Aurora 是你的本地学习工作台：把音频、视频、图片或文字变成可跟读的文稿，再用提词器把每一句读进肌肉记忆。所有文件都留在本机，不上传云端。',
+      step2Title: '识别工作台',
+      step2Body:
+        '拖入文件、选好引擎，一键开始识别。默认按自然句成段并自动标注说话人；结果会收进识别记录，之后随时回来复听、重练或导出字幕。',
+      step3Title: '提词器',
+      step3Body:
+        '跟着音频做卡拉 OK 式高亮跟读，逐行、滚动与专注三种模式随手切换，找到最舒服的节奏。播放累计达到 80% 即记为一次练习完成，时长与完成度都会计入学习积分。',
+      step4Title: '学习日历与星星罐',
+      step4Body:
+        '每一次识别、每一次练习完成，都会点亮日历热力并攒下 1 分——折纸星一颗颗落进星星罐，热力图和积分趋势帮你守住每周的练习节奏。',
+      step5Title: '记录与分类',
+      step5Body:
+        '所有材料都收在识别记录里：收藏夹式的分类管理、标题搜索，把课文归到 lesson 或 pre。本周抽题会从对应分类里自动为你凑齐练习材料。',
+      step6Title: '设置与模型',
+      step6Body:
+        '在设置里管理本地模型（在线下载或本地导入）、查看并清理 TTS/识别缓存、迁移模型与导出目录。准备好了就点「开始使用」，祝你越读越顺。'
     }
   }
 }

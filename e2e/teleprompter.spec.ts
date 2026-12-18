@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { dismissOnboarding } from './helpers/dismiss-onboarding'
 
 // 与 smoke 相同：全新 userData，避免持久设置串扰；env 继承后覆盖测试变量。
 function buildEnv(userDataDir: string, extra: Record<string, string>): Record<string, string> {
@@ -83,6 +84,8 @@ test('打开媒体、导入转写、卡拉 OK 高亮、导出 SRT 与练习上�
       })
     })
     const window = await app.firstWindow()
+    // 首启向导（Plan 6 T9）：先经 settings patch 关闭，后续断言与点击不被遮罩阻挡
+    await dismissOnboarding(window)
 
     // 进入提词器页面：preload 暂存 AURORA_OPEN_FILE 广播，挂载后补发
     await window.getByTestId('nav-teleprompter').click()

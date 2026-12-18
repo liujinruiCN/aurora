@@ -288,7 +288,7 @@ const enUS = {
       cacheLabel: 'Cache',
       cacheClear: 'Clear cache',
       cacheConfirm:
-        'Deletes temporary TTS and recognition cache. Models, records and exports are not affected.',
+        'Deletes temporary TTS and recognition cache (models and exports are unaffected). TTS temporary audio files will be removed — the audio source of related records will show as broken; transcripts and points are unaffected.',
       cacheCleared: 'Freed {{size}}',
       cacheClearFailed: 'Could not clear cache: {{error}}',
       models: 'Models',
@@ -326,6 +326,32 @@ const enUS = {
       noteTts:
         'The MeloTTS zh+en voice pack extracts into tts-zh/ as a reserve; on desktop Electron (N-API limits) TTS always uses the system voice (SAPI), so the pack only takes effect on future non-Electron runtimes.',
       logs: 'Logs'
+    },
+    onboarding: {
+      skip: 'Skip',
+      back: 'Back',
+      next: 'Next',
+      done: 'Get started',
+      stepProgress: 'Step {{current}} of {{total}}',
+      dotLabel: 'Go to step {{n}}',
+      step1Title: 'Welcome to Aurora',
+      step1Body:
+        'Aurora is your local study workspace: turn audio, video, images or text into a transcript, then shadow every sentence with the teleprompter. Everything stays on this machine — nothing is uploaded.',
+      step2Title: 'ASR Studio',
+      step2Body:
+        'Drop a file, pick an engine and transcribe in one click. Transcripts are split into natural sentences with speakers labelled automatically; every result lands in Records for replaying, practising again or exporting subtitles later.',
+      step3Title: 'Teleprompter',
+      step3Body:
+        'Karaoke-style highlighting follows your audio, with line, scroll and focus modes one switch away. Playing 80% of a session marks it complete, and your listening time and completion count toward study points.',
+      step4Title: 'Calendar & star jar',
+      step4Body:
+        'Every transcription and every completed practice lights up the calendar heatmap and earns one point — an origami star drops into the jar. Keep an eye on the heatmap and points trend to hold a steady weekly rhythm.',
+      step5Title: 'Records & categories',
+      step5Body:
+        'All materials live in Records: a collection-style category manager, title search, and lesson or pre categories. The weekly pick draws practice materials from those categories automatically.',
+      step6Title: 'Settings & models',
+      step6Body:
+        'In Settings you can manage local models (download or import), inspect and clear the TTS/recognition cache, and migrate your model and export folders. When you are ready, hit Get started — enjoy the practice.'
     }
   }
 }

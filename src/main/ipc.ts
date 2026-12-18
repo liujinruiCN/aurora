@@ -48,9 +48,30 @@ export interface DialogLike {
   showOpenDialog(options: OpenDialogOptions): Promise<OpenDialogReturnValue>
 }
 
-export function bindSettings(ipc: IpcHandleLike, svc: SettingsService): void {
+export interface SettingsIpcDeps {
+  /**
+   * 主进程 → 所有窗口广播（settings:changed，Plan 6 T9）。
+   * patch 成功后发送完整 settings；缺省不广播（IPC 单测场景）。
+   */
+  broadcast?: (channel: string, payload: unknown) => void
+}
+
+/**
+ * settings:get / settings:patch。patch 成功后经 deps.broadcast 广播变更
+ * （渲染层 store 订阅 settings:changed 同步；e2e 直接 patch onboardingDone
+ * 亦经此通道让向导遮罩自动隐藏）。
+ */
+export function bindSettings(
+  ipc: IpcHandleLike,
+  svc: SettingsService,
+  deps: SettingsIpcDeps = {}
+): void {
   ipc.handle(IPC.settingsGet, () => svc.get())
-  ipc.handle(IPC.settingsPatch, (_event, partial) => svc.patch(partial as never))
+  ipc.handle(IPC.settingsPatch, async (_event, partial) => {
+    const next = await svc.patch(partial as never)
+    deps.broadcast?.(IPC.settingsChanged, next)
+    return next
+  })
 }
 
 export interface SettingsMigrateDeps {

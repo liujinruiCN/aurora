@@ -2,6 +2,7 @@ import { _electron as electron, expect, test, type ElectronApplication } from '@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { dismissOnboarding } from './helpers/dismiss-onboarding'
 
 // Ruling O: run against a fresh userData dir so persisted settings never leak in.
 function buildEnv(userDataDir: string): Record<string, string> {
@@ -20,6 +21,8 @@ test('应用启动、主题与语言切换、路由可达', async () => {
   try {
     app = await electron.launch({ args: ['out/main/index.js'], env: buildEnv(userDataDir) })
     const window = await app.firstWindow()
+    // 首启向导（Plan 6 T9）：先经 settings patch 关闭，后续断言与点击不被遮罩阻挡
+    await dismissOnboarding(window)
     await expect(window.getByTestId('dash-greeting')).toBeVisible()
     await expect(window.getByTestId('stat-total')).toBeVisible()
 

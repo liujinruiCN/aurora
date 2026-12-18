@@ -8,6 +8,8 @@ interface AppState {
   settings: AppSettings | null
   hydrated: boolean
   hydrate(): Promise<void>
+  /** 应用主进程广播的 settings（settings:changed）：主题/语言生效后写回 store */
+  applySettings(next: AppSettings): void
   setTheme(theme: ThemePref): Promise<void>
   setLanguage(language: Language): Promise<void>
 }
@@ -34,6 +36,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyTheme('dark')
       set({ settings: structuredClone(DEFAULT_SETTINGS), hydrated: true })
     }
+  },
+
+  applySettings(next) {
+    initI18n(next.language)
+    applyTheme(resolveTheme(next.theme, systemPrefersDark()))
+    set({ settings: next })
   },
 
   async setTheme(theme) {
