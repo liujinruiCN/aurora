@@ -17,6 +17,7 @@ import {
   bindWindow
 } from '../src/main/ipc'
 import { createCacheService } from '../src/main/services/cache'
+import { migrateDirectory } from '../src/main/services/migrate'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
@@ -28,7 +29,7 @@ import type { AppSettings, DeepPartial } from '../src/shared/settings'
 import type { ModelId, ModelStatus } from '../src/shared/models'
 import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -214,6 +215,45 @@ describe('bindSettingsMigrate（Plan 6 T6 存储目录迁移）', () => {
       'target directory must be empty'
     )
     expect(settings.patch).not.toHaveBeenCalled()
+  })
+
+  it('复制成功后 patch 失败：拒绝但保留目标文件、settings 不落盘（文档化保留策略）', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'aurora-ipc-migrate-'))
+    try {
+      const source = join(root, 'source')
+      const target = join(root, 'target')
+      await mkdir(source, { recursive: true })
+      await mkdir(target, { recursive: true })
+      await writeFile(join(source, 'a.bin'), 'aurora', 'utf8')
+
+      const ipc = fakeIpc()
+      const dialog = fakeMigrateDialog(target)
+      // 真实 settings 服务 + patch 注入为「拒绝」：复制成功后写 settings 失败
+      const settings = createSettingsService(join(root, 'userData'))
+      const patch = vi
+        .spyOn(settings, 'patch')
+        .mockRejectedValueOnce(new Error('EACCES: settings.json'))
+      // 真实 migrateDirectory：复制必须先于 patch，且完整落入目标目录
+      bindSettingsMigrate(ipc, {
+        settings,
+        dialog,
+        currentDirs: { models: source, exports: join(root, 'exports') },
+        migrate: migrateDirectory
+      })
+
+      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'models' })).rejects.toThrow(
+        'EACCES: settings.json'
+      )
+      expect(patch).toHaveBeenCalledTimes(1)
+      expect(patch).toHaveBeenCalledWith({ storage: { modelsDir: target } })
+      // 保留现场优先：patch 失败不回滚目标，已复制文件仍在（可重启后手动恢复）
+      expect(await readFile(join(target, 'a.bin'), 'utf8')).toBe('aurora')
+      // settings 未被持久化：真实服务仍返回默认值，磁盘上从未写入 settings.json
+      expect((await settings.get()).storage.modelsDir).toBeNull()
+      await expect(readFile(join(root, 'userData', 'settings.json'), 'utf8')).rejects.toThrow()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 
