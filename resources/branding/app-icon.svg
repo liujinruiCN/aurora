@@ -1,0 +1,75 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tile" x1="120" y1="80" x2="904" y2="944" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#151627"/>
+      <stop offset="0.55" stop-color="#0B0C12"/>
+      <stop offset="1" stop-color="#090A10"/>
+    </linearGradient>
+    <linearGradient id="auroraA" x1="140" y1="240" x2="880" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#6366F1" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="starHi" x1="360" y1="300" x2="690" y2="740" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C4B5FD"/>
+      <stop offset="0.45" stop-color="#8B5CF6"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="starLo" x1="420" y1="380" x2="660" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#312E81"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.52" r="0.42">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.55"/>
+      <stop offset="0.7" stop-color="#8B5CF6" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect x="32" y="32" width="960" height="960" rx="210" fill="url(#tile)"/>
+  <!-- aurora light band -->
+  <path d="M120 700 C 300 520, 560 620, 900 360 L 900 520 C 620 690, 330 640, 140 820 Z" fill="url(#auroraA)" opacity="0.8"/>
+  <!-- center glow -->
+  <circle cx="512" cy="520" r="360" fill="url(#glow)"/>
+  <!-- distant star specks -->
+  <circle cx="238" cy="236" r="7" fill="#C4B5FD" opacity="0.9"/>
+  <circle cx="798" cy="212" r="5" fill="#93C5FD" opacity="0.7"/>
+  <circle cx="828" cy="694" r="6" fill="#C4B5FD" opacity="0.6"/>
+  <circle cx="224" cy="792" r="4" fill="#93C5FD" opacity="0.55"/>
+
+  <!-- origami paper star: five faceted points, alternating light/dark folds -->
+  <g>
+    <!-- back points (darker folds) -->
+    <path d="M512 214 L568 452 L470 428 Z" fill="url(#starLo)"/>
+    <path d="M512 214 L470 428 L398 372 Z" fill="#4F46E5" opacity="0.85"/>
+    <path d="M760 428 L568 452 L654 356 Z" fill="url(#starLo)"/>
+    <path d="M760 428 L654 356 L736 300 Z" fill="#312E81" opacity="0.9"/>
+    <path d="M676 728 L568 452 L614 610 Z" fill="url(#starLo)"/>
+    <path d="M676 728 L614 610 L742 636 Z" fill="#4F46E5" opacity="0.8"/>
+    <path d="M346 728 L470 428 L410 590 Z" fill="url(#starLo)"/>
+    <path d="M346 728 L410 590 L292 636 Z" fill="#312E81" opacity="0.9"/>
+    <path d="M286 412 L470 428 L398 372 Z" fill="#4F46E5" opacity="0.7"/>
+    <path d="M286 412 L398 372 L300 322 Z" fill="#312E81" opacity="0.75"/>
+  </g>
+  <!-- front facets (bright folds) -->
+  <g>
+    <path d="M512 214 L568 452 L512 502 Z" fill="url(#starHi)"/>
+    <path d="M760 428 L568 452 L512 502 Z" fill="#A78BFA" opacity="0.95"/>
+    <path d="M676 728 L568 452 L512 502 Z" fill="url(#starHi)" opacity="0.9"/>
+    <path d="M346 728 L470 428 L512 502 Z" fill="#8B5CF6" opacity="0.92"/>
+    <path d="M286 412 L470 428 L512 502 Z" fill="#7C3AED"/>
+    <path d="M512 214 L470 428 L512 502 Z" fill="#6D28D9" opacity="0.9"/>
+  </g>
+  <!-- crease highlights -->
+  <g stroke="#E9D5FF" stroke-opacity="0.55" stroke-width="6" stroke-linecap="round">
+    <line x1="512" y1="238" x2="512" y2="486"/>
+    <line x1="512" y1="486" x2="740" y2="436"/>
+    <line x1="512" y1="486" x2="318" y2="436"/>
+    <line x1="512" y1="486" x2="352" y2="706"/>
+    <line x1="512" y1="486" x2="662" y2="706"/>
+  </g>
+
+  <!-- rim highlight -->
+  <rect x="33.5" y="33.5" width="957" height="957" rx="208.5" stroke="white" stroke-opacity="0.10" stroke-width="3"/>
+</svg>
