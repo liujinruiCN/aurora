@@ -7,6 +7,7 @@ import { fromMediaUrl } from '@shared/media-url'
 import {
   bindApp,
   bindAppPaths,
+  bindCache,
   bindDialog,
   bindDialogSave,
   bindFiles,
@@ -26,6 +27,7 @@ import {
   bindWindow
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
+import { createCacheService } from './services/cache'
 import { createLibraryService } from './services/library'
 import { createMediaService } from './services/media'
 import { resolveStorageDirs } from './services/migrate'
@@ -147,6 +149,9 @@ if (!app.requestSingleInstanceLock()) {
 
     // 材料库/识别管线（单实例：索引缓存进程内共享，T6/T9 复用同一 library）
     const cacheDir = join(app.getPath('userData'), 'cache')
+    // 设置页缓存统计/清理（Plan 6 T7 / Ruling U3）：复用 TTS/识别服务写入的同一
+    // cacheDir；统计与清理范围固定为 tts/recognition 两子目录（不触碰模型/导出/库）。
+    bindCache(ipcMain, createCacheService({ cacheDir }))
     // 首次启动播种（Plan 5 T4，阻断项 I2）：打包态把 extraResources/models-seed
     // 随包资产 copy-if-missing 到 userData 模型目录（不覆盖用户资产、marker 后尊重删除）；
     // dev 直接用 resources/models 无需播种。await 在模型消费者（模型管理/识别/TTS）

@@ -273,6 +273,12 @@ const enUS = {
       migrated: 'Migrated: {{path}} — restart to apply',
       migrateFailed: 'Migration failed: {{error}}',
       restartHint: 'Restart to apply',
+      cacheLabel: 'Cache',
+      cacheClear: 'Clear cache',
+      cacheConfirm:
+        'Deletes temporary TTS and recognition cache. Models, records and exports are not affected.',
+      cacheCleared: 'Freed {{size}}',
+      cacheClearFailed: 'Could not clear cache: {{error}}',
       models: 'Models',
       modelsHint:
         'Local models for speech recognition and TTS synthesis — download them or import an existing file.',

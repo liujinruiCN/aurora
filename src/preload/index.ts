@@ -24,6 +24,10 @@ const api: AuroraApi = {
     patch: (partial) => ipcRenderer.invoke(IPC.settingsPatch, partial),
     migrate: (kind) => ipcRenderer.invoke(IPC.settingsMigrate, { kind })
   },
+  cache: {
+    stat: () => ipcRenderer.invoke(IPC.cacheStat),
+    clear: () => ipcRenderer.invoke(IPC.cacheClear)
+  },
   app: {
     info: () => ipcRenderer.invoke(IPC.appInfo),
     paths: () => ipcRenderer.invoke(IPC.appPaths),

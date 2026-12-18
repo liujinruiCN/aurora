@@ -19,6 +19,9 @@ export const IPC = {
   settingsPatch: 'settings:patch',
   /** 存储目录迁移（Plan 6 T6）：dialog 选目标 → 递归复制 → 写 settings → needRestart */
   settingsMigrate: 'settings:migrate',
+  /** 缓存统计/清理（Plan 6 T7 / Ruling U3）：范围仅 cache 下 tts/recognition 两子目录 */
+  cacheStat: 'cache:stat',
+  cacheClear: 'cache:clear',
   appInfo: 'app:info',
   appOpenFile: 'app:openFile',
   mediaProbe: 'media:probe',
@@ -99,6 +102,18 @@ export type MigrateResult =
   | { canceled: true }
   | { canceled: false; needRestart: true; target: string; copiedFiles: number }
 
+/** cache:stat —— 缓存两子目录体积快照（totalBytes = ttsBytes + recognitionBytes） */
+export interface CacheStat {
+  ttsBytes: number
+  recognitionBytes: number
+  totalBytes: number
+}
+
+/** cache:clear —— 清除后释放的字节数（以清除前统计为准） */
+export interface CacheClearResult {
+  freedBytes: number
+}
+
 export interface SaveDialogPayload {
   /** 建议文件名（含扩展名，作为对话框 defaultPath） */
   defaultName: string
@@ -122,6 +137,12 @@ export interface AuroraApi {
      * 同路径/非空目标拒绝）→ 递归复制 → 写 settings → 提示重启生效。
      */
     migrate(kind: StorageKind): Promise<MigrateResult>
+  }
+  cache: {
+    /** 缓存体积快照（仅 TTS 与识别临时缓存两个子目录） */
+    stat(): Promise<CacheStat>
+    /** 清除 TTS 与识别临时缓存（删除并重建空目录），返回释放字节数 */
+    clear(): Promise<CacheClearResult>
   }
   app: {
     info(): Promise<AppInfo>

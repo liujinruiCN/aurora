@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initI18n } from '../src/renderer/src/lib/i18n'
 import { DEFAULT_SETTINGS, type Language, type ThemePref } from '../src/shared/settings'
-import type { AppPaths, MigrateResult } from '../src/shared/ipc'
+import type { AppPaths, CacheClearResult, CacheStat, MigrateResult } from '../src/shared/ipc'
 import type { ModelStatus } from '../src/shared/models'
 import { useAppStore } from '../src/renderer/src/state/app'
 import { useToastStore } from '../src/renderer/src/state/toast'
@@ -43,6 +43,16 @@ function stubAurora() {
           copiedFiles: 2
         })
       )
+    },
+    cache: {
+      stat: vi.fn(
+        async (): Promise<CacheStat> => ({
+          ttsBytes: 2 * 1024 ** 2,
+          recognitionBytes: 1024 ** 2,
+          totalBytes: 3 * 1024 ** 2
+        })
+      ),
+      clear: vi.fn(async (): Promise<CacheClearResult> => ({ freedBytes: 3 * 1024 ** 2 }))
     },
     models: {
       list: vi.fn(async () => [
@@ -172,6 +182,67 @@ describe('SettingsPage', () => {
     )
     await waitFor(() =>
       expect(screen.queryByTestId('migrate-confirm-row-exports')).not.toBeInTheDocument()
+    )
+  })
+
+  it('缓存行挂载即显示体积，两步确认后清除并 toast 释放量、刷新统计', async () => {
+    const aurora = stubAurora()
+    render(<SettingsPage />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-cache-size')).toHaveTextContent('3.0 MB')
+    )
+    expect(screen.getByTestId('cache-clear')).toHaveTextContent('清除缓存')
+
+    // 第一步只展开确认文案，不触发清理
+    fireEvent.click(screen.getByTestId('cache-clear'))
+    expect(screen.getByTestId('cache-confirm-row')).toHaveTextContent(
+      '将删除 TTS 与识别临时缓存，不影响模型/记录/导出'
+    )
+    expect(aurora.cache.clear).not.toHaveBeenCalled()
+
+    // 清理后统计归零（第二次 stat 返回空缓存）
+    aurora.cache.stat.mockResolvedValueOnce({ ttsBytes: 0, recognitionBytes: 0, totalBytes: 0 })
+    fireEvent.click(screen.getByTestId('cache-clear-apply'))
+    expect(aurora.cache.clear).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(useToastStore.getState().message).toBe('已释放 3.0 MB'))
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-cache-size')).toHaveTextContent('0.0 MB')
+    )
+    expect(aurora.cache.stat).toHaveBeenCalledTimes(2)
+    await waitFor(() =>
+      expect(screen.queryByTestId('cache-confirm-row')).not.toBeInTheDocument()
+    )
+  })
+
+  it('取消缓存清除不发请求且收起确认态', () => {
+    const aurora = stubAurora()
+    render(<SettingsPage />)
+
+    fireEvent.click(screen.getByTestId('cache-clear'))
+    fireEvent.click(screen.getByTestId('cache-clear-cancel'))
+    expect(aurora.cache.clear).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('cache-confirm-row')).not.toBeInTheDocument()
+  })
+
+  it('清除失败 toast 错误信息并保留统计', async () => {
+    const aurora = stubAurora()
+    aurora.cache.clear.mockRejectedValueOnce(new Error('EPERM: operation not permitted'))
+    render(<SettingsPage />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-cache-size')).toHaveTextContent('3.0 MB')
+    )
+    fireEvent.click(screen.getByTestId('cache-clear'))
+    fireEvent.click(screen.getByTestId('cache-clear-apply'))
+    await waitFor(() =>
+      expect(useToastStore.getState().message).toBe(
+        '清除缓存失败：EPERM: operation not permitted'
+      )
+    )
+    expect(screen.getByTestId('settings-cache-size')).toHaveTextContent('3.0 MB')
+    await waitFor(() =>
+      expect(screen.queryByTestId('cache-confirm-row')).not.toBeInTheDocument()
     )
   })
 })

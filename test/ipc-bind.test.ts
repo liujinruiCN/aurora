@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   bindAppPaths,
+  bindCache,
   bindDialog,
   bindLibraryQueries,
   bindLibraryUpdate,
@@ -15,6 +16,7 @@ import {
   bindWeek,
   bindWindow
 } from '../src/main/ipc'
+import { createCacheService } from '../src/main/services/cache'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
@@ -26,7 +28,7 @@ import type { AppSettings, DeepPartial } from '../src/shared/settings'
 import type { ModelId, ModelStatus } from '../src/shared/models'
 import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1153,5 +1155,39 @@ describe('bindWindow（Plan 6 T2 标题栏按钮主题适配）', () => {
       symbolColor: '#14161F',
       height: 40
     })
+  })
+})
+
+describe('bindCache（Plan 6 T7 / Ruling U3 缓存统计与清理）', () => {
+  it('cache:stat / cache:clear 走真实服务：统计两子目录、清空重建并返回释放量', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'aurora-ipc-cache-'))
+    try {
+      await mkdir(join(cacheDir, 'tts'), { recursive: true })
+      await mkdir(join(cacheDir, 'recognition'), { recursive: true })
+      await writeFile(join(cacheDir, 'tts', 'a.wav'), 'a'.repeat(64))
+      await writeFile(join(cacheDir, 'recognition', 'b.wav'), 'b'.repeat(36))
+
+      const ipc = fakeIpc()
+      bindCache(ipc, createCacheService({ cacheDir }))
+
+      await expect(ipc.invoke(IPC.cacheStat)).resolves.toEqual({
+        ttsBytes: 64,
+        recognitionBytes: 36,
+        totalBytes: 100
+      })
+      await expect(ipc.invoke(IPC.cacheClear)).resolves.toEqual({ freedBytes: 100 })
+      await expect(ipc.invoke(IPC.cacheStat)).resolves.toEqual({
+        ttsBytes: 0,
+        recognitionBytes: 0,
+        totalBytes: 0
+      })
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('通道契约固定为 cache:stat / cache:clear（无入参）', () => {
+    expect(IPC.cacheStat).toBe('cache:stat')
+    expect(IPC.cacheClear).toBe('cache:clear')
   })
 })

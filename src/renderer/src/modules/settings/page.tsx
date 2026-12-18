@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { AppPaths, StorageKind } from '@shared/ipc'
+import type { AppPaths, CacheStat, StorageKind } from '@shared/ipc'
 import type { Language, ThemePref } from '@shared/settings'
 import { ModelManager } from '../../components/model-manager'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
 import { cn } from '../../lib/cn'
+import { formatBytes } from '../../lib/format-bytes'
 import { useAppStore } from '../../state/app'
 import { useToastStore } from '../../state/toast'
 
@@ -51,6 +52,12 @@ export default function SettingsPage(): React.JSX.Element {
   const [confirming, setConfirming] = useState<StorageKind | null>(null)
   /** 迁移请求在途（第二步已发出，防重复点击） */
   const [migrating, setMigrating] = useState(false)
+  /** 缓存体积快照（挂载与清理后刷新；null = 尚未加载） */
+  const [cacheStat, setCacheStat] = useState<CacheStat | null>(null)
+  /** 缓存行确认态（两步确认的第一步） */
+  const [confirmingCache, setConfirmingCache] = useState(false)
+  /** 清理请求在途 */
+  const [clearingCache, setClearingCache] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -64,6 +71,29 @@ export default function SettingsPage(): React.JSX.Element {
       })
     return () => {
       alive = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    window.aurora.cache
+      .stat()
+      .then((next) => {
+        if (alive) setCacheStat(next)
+      })
+      .catch(() => {
+        // 缓存统计失败不阻塞设置页（显示占位符）
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const refreshCacheStat = useCallback(async (): Promise<void> => {
+    try {
+      setCacheStat(await window.aurora.cache.stat())
+    } catch {
+      // 刷新失败保留旧值（清理结果本身已成功）
     }
   }, [])
 
@@ -93,6 +123,24 @@ export default function SettingsPage(): React.JSX.Element {
     } finally {
       setMigrating(false)
       setConfirming(null)
+    }
+  }
+
+  /**
+   * 第二步：清除 TTS 与识别临时缓存（主进程删除并重建两子目录）。
+   * 成功 toast 释放量并刷新体积；失败 toast 错误；两种路径都收起确认态。
+   */
+  const clearCache = async (): Promise<void> => {
+    setClearingCache(true)
+    try {
+      const { freedBytes } = await window.aurora.cache.clear()
+      useToastStore.getState().show(t('settings.cacheCleared', { size: formatBytes(freedBytes) }))
+      await refreshCacheStat()
+    } catch (err) {
+      useToastStore.getState().show(t('settings.cacheClearFailed', { error: errorMessage(err) }))
+    } finally {
+      setClearingCache(false)
+      setConfirmingCache(false)
     }
   }
 
@@ -238,6 +286,55 @@ export default function SettingsPage(): React.JSX.Element {
               )}
             </li>
           ))}
+          <li className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-3">
+              <span className="w-24 shrink-0 text-xs text-secondary">{t('settings.cacheLabel')}</span>
+              <code
+                data-testid="settings-cache-size"
+                className="min-w-0 flex-1 truncate rounded-[8px] border border-line bg-surface-2 px-2 py-1 text-[11px] text-primary"
+              >
+                {cacheStat === null ? '—' : formatBytes(cacheStat.totalBytes)}
+              </code>
+              {!confirmingCache && (
+                <Button
+                  data-testid="cache-clear"
+                  size="sm"
+                  variant="ghost"
+                  disabled={clearingCache}
+                  onClick={() => setConfirmingCache(true)}
+                >
+                  {t('settings.cacheClear')}
+                </Button>
+              )}
+            </div>
+            {confirmingCache && (
+              <div
+                data-testid="cache-confirm-row"
+                className="flex items-center gap-2 rounded-[8px] border border-line bg-surface-2 px-2 py-1.5"
+              >
+                <span className="min-w-0 flex-1 text-[11px] text-secondary">
+                  {t('settings.cacheConfirm')}
+                </span>
+                <Button
+                  data-testid="cache-clear-apply"
+                  variant="primary"
+                  size="sm"
+                  disabled={clearingCache}
+                  onClick={() => void clearCache()}
+                >
+                  {t('settings.cacheClear')}
+                </Button>
+                <Button
+                  data-testid="cache-clear-cancel"
+                  size="sm"
+                  disabled={clearingCache}
+                  onClick={() => setConfirmingCache(false)}
+                >
+                  {t('settings.cancelRemove')}
+                </Button>
+              </div>
+            )}
+          </li>
         </ul>
       </Card>
 

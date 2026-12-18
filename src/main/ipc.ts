@@ -28,6 +28,7 @@ import {
 } from '@shared/toolbox'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
+import type { CacheService } from './services/cache'
 import { migrateDirectory } from './services/migrate'
 import { MODEL_CATALOG, type DownloadProgress } from './services/models'
 import type { PracticeService } from './services/practice'
@@ -91,6 +92,16 @@ export function bindSettingsMigrate(ipc: IpcHandleLike, deps: SettingsMigrateDep
 
 export function bindApp(ipc: IpcHandleLike, info: AppInfo): void {
   ipc.handle(IPC.appInfo, () => info)
+}
+
+/**
+ * cache:stat / cache:clear（Plan 6 T7 / Ruling U3）：设置页清除缓存。
+ * 无入参；范围由 CacheService 固定为 cacheDir 下 tts/recognition 两临时子目录，
+ * clear 删除内容后立即重建空目录，并返回清除前的统计量（freedBytes）。
+ */
+export function bindCache(ipc: IpcHandleLike, svc: Pick<CacheService, 'stat' | 'clear'>): void {
+  ipc.handle(IPC.cacheStat, () => svc.stat())
+  ipc.handle(IPC.cacheClear, () => svc.clear())
 }
 
 /** 标题栏覆盖层窗口最小结构（便于注入桩；生产 = BrowserWindow） */
