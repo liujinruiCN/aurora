@@ -62,7 +62,9 @@ export const IPC = {
   /** 主进程 → 渲染进程广播（BrowserWindow.getAllWindows()） */
   toolboxProgress: 'toolbox:progress',
   /** 输出文件定位：shell.showItemInFolder（校验路径存在） */
-  toolboxReveal: 'toolbox:reveal'
+  toolboxReveal: 'toolbox:reveal',
+  /** 原生标题栏按钮主题适配（Plan 6 T2，issue #1）：渲染层主题切换 → 所有窗口覆盖层配色 */
+  windowTheme: 'window:theme'
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
@@ -194,5 +196,9 @@ export interface AuroraApi {
     onProgress(cb: (event: ToolboxProgressEvent) => void): () => void
     /** 在系统文件管理器中定位输出文件（主进程校验路径存在） */
     reveal(path: string): Promise<void>
+  }
+  windowApi: {
+    /** fire-and-forget：主进程校验枚举后对所有窗口同步原生标题栏按钮配色 */
+    setTheme(mode: 'dark' | 'light'): void
   }
 }

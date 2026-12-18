@@ -11,7 +11,8 @@ import {
   bindSettings,
   bindToolbox,
   bindTts,
-  bindWeek
+  bindWeek,
+  bindWindow
 } from '../src/main/ipc'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
@@ -926,5 +927,74 @@ describe('bindToolbox（Plan 5 T1 媒体工具箱）', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('bindWindow（Plan 6 T2 标题栏按钮主题适配）', () => {
+  /** 标题栏窗口桩：记录 setTitleBarOverlay / setBackgroundColor 入参 */
+  function fakeWindow(destroyed = false) {
+    return {
+      isDestroyed: () => destroyed,
+      setTitleBarOverlay: vi.fn<(options: { color: string; symbolColor: string; height: number }) => void>(),
+      setBackgroundColor: vi.fn<(color: string) => void>()
+    }
+  }
+
+  it('channel 契约固定为 window:theme', () => {
+    expect(IPC.windowTheme).toBe('window:theme')
+  })
+
+  it('mode 非 dark/light 时拒绝且不触达任何窗口', async () => {
+    const ipc = fakeIpc()
+    const win = fakeWindow()
+    bindWindow(ipc, { windows: () => [win] })
+
+    for (const payload of [{ mode: 'bogus' }, { mode: 'system' }, {}, null, 'light', 42]) {
+      await expect(ipc.invoke(IPC.windowTheme, payload)).rejects.toThrow('invalid theme mode')
+    }
+    expect(win.setTitleBarOverlay).not.toHaveBeenCalled()
+    expect(win.setBackgroundColor).not.toHaveBeenCalled()
+  })
+
+  it('dark/light 对每个存活窗口应用精确配色（跳过已销毁窗口）', async () => {
+    const ipc = fakeIpc()
+    const alive = fakeWindow()
+    const dead = fakeWindow(true)
+    bindWindow(ipc, { windows: () => [alive, dead] })
+
+    await expect(ipc.invoke(IPC.windowTheme, { mode: 'dark' })).resolves.toBeUndefined()
+    expect(alive.setTitleBarOverlay).toHaveBeenCalledWith({
+      color: '#0B0C12',
+      symbolColor: '#E7E9EE',
+      height: 40
+    })
+    expect(alive.setBackgroundColor).toHaveBeenCalledWith('#0B0C12')
+    expect(dead.setTitleBarOverlay).not.toHaveBeenCalled()
+    expect(dead.setBackgroundColor).not.toHaveBeenCalled()
+
+    await ipc.invoke(IPC.windowTheme, { mode: 'light' })
+    expect(alive.setTitleBarOverlay).toHaveBeenLastCalledWith({
+      color: '#F4F5FA',
+      symbolColor: '#14161F',
+      height: 40
+    })
+    expect(alive.setBackgroundColor).toHaveBeenLastCalledWith('#F4F5FA')
+    expect(dead.setTitleBarOverlay).not.toHaveBeenCalled()
+  })
+
+  it('setBackgroundColor 失败不影响标题栏配色下发', async () => {
+    const ipc = fakeIpc()
+    const win = fakeWindow()
+    win.setBackgroundColor.mockImplementation(() => {
+      throw new Error('window closing')
+    })
+    bindWindow(ipc, { windows: () => [win] })
+
+    await expect(ipc.invoke(IPC.windowTheme, { mode: 'light' })).resolves.toBeUndefined()
+    expect(win.setTitleBarOverlay).toHaveBeenCalledWith({
+      color: '#F4F5FA',
+      symbolColor: '#14161F',
+      height: 40
+    })
   })
 })

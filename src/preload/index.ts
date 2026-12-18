@@ -121,6 +121,13 @@ const api: AuroraApi = {
       }
     },
     reveal: (path) => ipcRenderer.invoke(IPC.toolboxReveal, path)
+  },
+  windowApi: {
+    // Plan 6 T2：fire-and-forget（调用方不等待主进程结果）；
+    // 失败仅影响原生按钮配色，吞掉 rejection 避免未处理拒绝告警。
+    setTheme: (mode) => {
+      void ipcRenderer.invoke(IPC.windowTheme, { mode }).catch(() => undefined)
+    }
   }
 }
 

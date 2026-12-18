@@ -3,15 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../src/shared/settings'
 
 describe('useAppStore', () => {
+  /** 原生标题栏配色 IPC（Plan 6 T2）：hydrate/setTheme 均应联动 */
+  let nativeSetTheme: ReturnType<typeof vi.fn>
+
   beforeEach(() => {
     vi.resetModules()
     const settings = { ...structuredClone(DEFAULT_SETTINGS) }
+    nativeSetTheme = vi.fn()
     ;(globalThis as Record<string, unknown>)['window'] = {
       aurora: {
         settings: {
           get: vi.fn(async () => structuredClone(settings)),
           patch: vi.fn(async (p: Record<string, unknown>) => Object.assign(settings, p))
-        }
+        },
+        windowApi: { setTheme: nativeSetTheme }
       }
     }
     document.documentElement.dataset.theme = 'dark'
@@ -22,6 +27,7 @@ describe('useAppStore', () => {
     await useAppStore.getState().hydrate()
     expect(useAppStore.getState().hydrated).toBe(true)
     expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(nativeSetTheme).toHaveBeenCalledWith('dark')
   })
 
   it('setTheme 持久化并立即应用', async () => {
@@ -30,6 +36,7 @@ describe('useAppStore', () => {
     await useAppStore.getState().setTheme('light')
     expect(window.aurora.settings.patch).toHaveBeenCalledWith({ theme: 'light' })
     expect(document.documentElement.dataset.theme).toBe('light')
+    expect(nativeSetTheme).toHaveBeenLastCalledWith('light')
   })
 
   it('hydrate 失败时回退默认设置而不阻塞启动', async () => {

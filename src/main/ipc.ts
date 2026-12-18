@@ -55,6 +55,47 @@ export function bindApp(ipc: IpcHandleLike, info: AppInfo): void {
   ipc.handle(IPC.appInfo, () => info)
 }
 
+/** 标题栏覆盖层窗口最小结构（便于注入桩；生产 = BrowserWindow） */
+export interface TitleBarWindowLike {
+  isDestroyed(): boolean
+  setTitleBarOverlay(options: { color: string; symbolColor: string; height: number }): void
+  setBackgroundColor?(color: string): void
+}
+
+export interface WindowIpcDeps {
+  /** 当前所有窗口（生产 = BrowserWindow.getAllWindows） */
+  windows: () => TitleBarWindowLike[]
+}
+
+/** 覆盖层配色（与窗口创建参数、渲染层 tokens 对齐）：标题栏高 40px 不变 */
+const TITLE_BAR_THEMES = {
+  dark: { color: '#0B0C12', symbolColor: '#E7E9EE' },
+  light: { color: '#F4F5FA', symbolColor: '#14161F' }
+} as const
+
+/**
+ * window:theme（Plan 6 T2，issue #1 标题栏按钮主题适配）：
+ * 渲染层主题切换后同步原生标题栏按钮配色——校验 mode 枚举 → 对每个存活窗口
+ * setTitleBarOverlay（dark #0B0C12/#E7E9EE、light #F4F5FA/#14161F，height 40）
+ * 并尽力 setBackgroundColor（失败只影响窗口底色，不阻塞标题栏下发）；已销毁窗口跳过。
+ */
+export function bindWindow(ipc: IpcHandleLike, deps: WindowIpcDeps): void {
+  ipc.handle(IPC.windowTheme, (_event, payload) => {
+    const mode = ((payload ?? {}) as { mode?: unknown }).mode
+    if (mode !== 'dark' && mode !== 'light') throw new Error('invalid theme mode')
+    const theme = TITLE_BAR_THEMES[mode]
+    for (const win of deps.windows()) {
+      if (win.isDestroyed()) continue
+      win.setTitleBarOverlay({ color: theme.color, symbolColor: theme.symbolColor, height: 40 })
+      try {
+        win.setBackgroundColor?.(theme.color)
+      } catch {
+        // 背景色为尽力而为：窗口关闭竞态等失败不影响标题栏配色
+      }
+    }
+  })
+}
+
 function assertPath(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !existsSync(value)) throw new Error('invalid path')
 }

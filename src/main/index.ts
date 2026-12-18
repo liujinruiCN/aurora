@@ -21,7 +21,8 @@ import {
   bindStats,
   bindToolbox,
   bindTts,
-  bindWeek
+  bindWeek,
+  bindWindow
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createLibraryService } from './services/library'
@@ -113,6 +114,8 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
       isDev
     })
+    // 标题栏按钮主题适配（Plan 6 T2）：渲染层 applyTheme 切换主题后同步原生覆盖层配色
+    bindWindow(ipcMain, { windows: () => BrowserWindow.getAllWindows() })
     const binsDir = resolveBinsDir(app.isPackaged, app.getAppPath(), process.resourcesPath)
     bindMedia(ipcMain, createMediaService(binsDir))
     bindFiles(ipcMain, (path, encoding) => readFile(path, encoding))
