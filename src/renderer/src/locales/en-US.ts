@@ -218,7 +218,19 @@ const enUS = {
       categoryOther: 'Uncategorized',
       wordCount: '{{count}} words',
       transcriptMissing: 'Transcript missing — cannot open',
-      errorDismiss: 'Dismiss'
+      errorDismiss: 'Dismiss',
+      listTab: 'List',
+      collectTab: 'Categories',
+      collectAll: 'All materials',
+      selectedCount: '{{count}} selected',
+      targetLabel: 'Target category',
+      targetNone: 'No change',
+      applyMove: 'Apply',
+      clearSelection: 'Clear selection',
+      collectEmpty: 'No materials to organize yet — transcribe something to begin.',
+      collectEmptyFilter: 'No materials in this category',
+      collectRecordCount: '{{count}} records',
+      collectMoved: 'Moved {{count}} material(s)'
     },
     calendar: {
       title: 'Study Calendar',

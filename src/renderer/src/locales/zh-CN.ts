@@ -215,7 +215,19 @@ const zhCN = {
       categoryOther: '未分类',
       wordCount: '{{count}} 词',
       transcriptMissing: '转写正文缺失，无法进入',
-      errorDismiss: '关闭提示'
+      errorDismiss: '关闭提示',
+      listTab: '列表',
+      collectTab: '分类管理',
+      collectAll: '全部材料',
+      selectedCount: '已选 {{count}} 项',
+      targetLabel: '目标分类',
+      targetNone: '不修改',
+      applyMove: '应用',
+      clearSelection: '清空选择',
+      collectEmpty: '还没有可管理的材料，去识别一段音频开始吧。',
+      collectEmptyFilter: '该分类下暂无材料',
+      collectRecordCount: '{{count}} 条记录',
+      collectMoved: '已移动 {{count}} 个材料'
     },
     calendar: {
       title: '学习日历',

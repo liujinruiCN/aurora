@@ -92,6 +92,28 @@ describe('migrateDirectory（Plan 6 T6）', () => {
     await expect(migrateDirectory(src, dst)).resolves.toBe(0)
     expect(await readdir(dst)).toEqual([])
   })
+
+  it('复制失败时删除本次创建/验证为空的目标目录；重试同一路径用全新副本成功', async () => {
+    const src = join(root, 'models')
+    const dst = join(root, 'retry-target')
+    await mkdir(src, { recursive: true })
+    await writeFile(join(src, 'a.bin'), 'a')
+
+    // 注入失败的 fs.cp：目录创建后复制抛错
+    await expect(
+      migrateDirectory(src, dst, {
+        cp: async () => {
+          throw new Error('cp boom')
+        }
+      })
+    ).rejects.toThrow('cp boom')
+    // 失败后目标目录被尽力清理（否则半成品目录会让重试报「must be empty」）
+    await expect(readdir(dst)).rejects.toThrow()
+
+    // 同一路径重试：目标已不存在，重新完整复制成功
+    await expect(migrateDirectory(src, dst)).resolves.toBe(1)
+    expect(await readFile(join(dst, 'a.bin'), 'utf8')).toBe('a')
+  })
 })
 
 describe('resolveStorageDirs（启动解析 settings 覆盖）', () => {

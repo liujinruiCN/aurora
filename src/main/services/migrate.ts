@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs'
-import { cp, mkdir, readdir, stat } from 'node:fs/promises'
+import { cp, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
 /**
@@ -8,7 +8,16 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
  * - 目标必须不存在或为空目录（同路径/子目录/文件目标一律拒绝）；
  * - 只复制不移动：源目录保留，迁移完成由调用方写 settings（copy 先于 settings 写入）；
  * - 源目录缺失时仅创建空目标目录并返回 0（首次使用前迁移是合法场景）。
+ * - 复制失败（fs.cp 抛错）时尽力删除目标目录再重抛：目标要么由本次调用创建、要么已被
+ *   验证为空，删除可避免半成品目录让重试报「target directory must be empty」（T8 rider）。
+ *   注意：复制成功后调用方 patch settings 失败不在此清理范围——数据已完整落盘，保留目标。
  */
+
+/** 可注入的文件操作（测试注入失败的 cp / 记录 rm 调用） */
+export interface MigrateIo {
+  cp?: (source: string, target: string, options: { recursive: true }) => Promise<void>
+  rm?: (target: string, options: { recursive: true; force: true }) => Promise<void>
+}
 
 /** 路径比较口径：Windows 大小写不敏感 */
 function comparable(path: string): string {
@@ -43,8 +52,13 @@ async function countFiles(dir: string): Promise<number> {
 /**
  * 递归复制 current → target，返回复制的文件数。
  * 校验顺序：同路径 → 目标在源内部 → 目标类型/非空 → 源类型；全部通过后才动文件系统。
+ * 复制失败时尽力删除目标（本次创建或验证为空），随后重抛原始错误。
  */
-export async function migrateDirectory(current: string, target: string): Promise<number> {
+export async function migrateDirectory(
+  current: string,
+  target: string,
+  io: MigrateIo = {}
+): Promise<number> {
   if (comparable(current) === comparable(target)) {
     throw new Error('target directory must differ from current directory')
   }
@@ -74,7 +88,18 @@ export async function migrateDirectory(current: string, target: string): Promise
   const copiedFiles = await countFiles(currentAbs)
   await mkdir(targetAbs, { recursive: true })
   // fs.cp 对已存在的空目录是「并入」语义（目标不会多一层源目录名）
-  await cp(currentAbs, targetAbs, { recursive: true })
+  try {
+    await (io.cp ?? cp)(currentAbs, targetAbs, { recursive: true })
+  } catch (err) {
+    // 到此为止目标必为本次创建或已验证为空：复制失败时删除半成品，保证同一路径可重试；
+    // 清理本身失败不掩盖原始错误（尽力而为，随后重抛 cp 错误）
+    try {
+      await (io.rm ?? rm)(targetAbs, { recursive: true, force: true })
+    } catch {
+      // best-effort：目标可能被占用/权限不足，交由调用方看到原始复制错误
+    }
+    throw err
+  }
   return copiedFiles
 }
 

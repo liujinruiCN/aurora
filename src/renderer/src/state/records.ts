@@ -88,6 +88,11 @@ export interface RecordsState {
   load(): Promise<void>
   setSearch(value: string): void
   setCategory(materialId: string, category: MaterialCategory): Promise<void>
+  /**
+   * 批量移动材料分类（分类管理页，Plan 6 T8）：按 materialId 去重后顺序调用 setCategory；
+   * 先做本地乐观更新，全部尝试后整表重载对账。返回成功移动的材料数。
+   */
+  moveMaterials(materialIds: readonly string[], category: MaterialCategory): Promise<number>
   /** 删除记录；deleteFiles=true 时连带清理本地导出文件与转写正文。失败返回 null */
   removeRecord(recordId: string, deleteFiles?: boolean): Promise<{ removedFiles: number } | null>
   clearError(): void
@@ -162,6 +167,32 @@ export const useRecordsStore = create<RecordsState>((set, get) => {
       } catch (err) {
         set({ error: errorMessage(err) })
       }
+    },
+
+    async moveMaterials(materialIds, category) {
+      // 材料可能在选集中重复（记录侧重复），这里按 materialId 去重保证每个材料只写一次
+      const unique = [...new Set(materialIds)]
+      if (unique.length === 0) return 0
+      const wanted = new Set(unique)
+      // 乐观更新：先本地生效（分类栏/卡片立即反映），失败时由尾部整表重载回滚
+      set({
+        materials: get().materials.map((material) =>
+          wanted.has(material.id) ? { ...material, category } : material
+        )
+      })
+      let moved = 0
+      let failure: string | null = null
+      for (const materialId of unique) {
+        try {
+          await window.aurora.library.setCategory(materialId, category)
+          moved += 1
+        } catch (err) {
+          failure = failure ?? errorMessage(err)
+        }
+      }
+      await get().load()
+      if (failure !== null) set({ error: failure })
+      return moved
     },
 
     async removeRecord(recordId, deleteFiles = false) {

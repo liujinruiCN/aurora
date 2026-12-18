@@ -70,6 +70,9 @@ export interface SettingsMigrateDeps {
  * migrateDirectory 校验（目标必须不存在或为空；同路径/子路径/文件目标拒绝）并递归复制 →
  * 复制成功后才 patch settings.storage.<kind>Dir，返回 `{needRestart:true,target}`；
  * 复制失败直接拒绝，settings 保持指向旧目录（运行时服务不受影响）。
+ * 复制失败时 migrateDirectory 会尽力删除本次创建/验证为空的目标目录（T8 rider，可重试）；
+ * 而复制成功后 patch settings 失败**不删除目标目录**——数据已完整复制，保留现场优先，
+ * 用户可重启后手动恢复或再次迁移（此时目标非空会被拒，属预期）。
  */
 export function bindSettingsMigrate(ipc: IpcHandleLike, deps: SettingsMigrateDeps): void {
   const migrate = deps.migrate ?? migrateDirectory

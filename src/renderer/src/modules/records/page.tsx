@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import type { TFunction } from 'i18next'
 import { FolderOpen, Play, Trash, X } from '@phosphor-icons/react'
 import { MATERIAL_CATEGORIES, normalizeCategory } from '@shared/library'
 import type { MaterialCategory, RecordEntry } from '@shared/library'
+import { CollectionView } from '../../components/collection-view'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Card } from '../../components/ui/card'
+import { cn } from '../../lib/cn'
 import { handoffToTeleprompter } from '../../lib/handoff'
+import { categoryLabel } from '../../lib/material-category'
 import { formatTime } from '../../lib/playback/format'
 import { usePlayerStore } from '../../state/player'
 import { useToastStore } from '../../state/toast'
@@ -19,26 +21,6 @@ import {
   useRecordsStore,
   type RecordRow
 } from '../../state/records'
-
-const PRE_LABEL_KEYS = {
-  'pre-intro': 'records.categoryPreIntro',
-  'pre-childhood': 'records.categoryPreChildhood',
-  'pre-traffic': 'records.categoryPreTraffic',
-  'pre-house': 'records.categoryPreHouse'
-} as const
-
-/**
- * 分类下拉选项文案（Plan 4 T2）：课文 N / Pre · 主题 / 未分类。
- * 入参是新写入枚举；旧值在渲染前已由 normalizeCategory 映射（R6）。
- */
-function categoryLabel(t: TFunction, category: string): string {
-  if (category === 'other') return t('records.categoryOther')
-  if (category.startsWith('lesson-')) {
-    return t('records.categoryLessonN', { n: category.slice('lesson-'.length) })
-  }
-  const key = PRE_LABEL_KEYS[category as keyof typeof PRE_LABEL_KEYS]
-  return key ? t(key) : t('records.categoryOther')
-}
 
 const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -207,11 +189,13 @@ function RecordRowItem({
 }
 
 /**
- * 识别记录页（Plan 3 T9）：
- * - 挂载时 `library:list` 一次加载 → 按 createdAt 倒序的平铺行（同材料徽标：首录 / 同文重录 ×n）；
- * - 「进入」= `library:getTranscript` → 共享 handoff（断链仅文稿）→ 跳转提词器；
- * - 每行分类下拉写材料（同材料多行同步）、两段式删除（删除 → 确认/取消）；
- * - 顶部搜索按标题/记录 id 客户端过滤；断链由 sourceStatus 批量探测一次。
+ * 识别记录页（Plan 3 T9；Plan 6 T8 增加分类管理 tab）：
+ * - 顶部 tabs：列表 | 分类管理（默认列表，切换仅换内容，不重新加载）；
+ * - 列表：挂载时 `library:list` 一次加载 → 按 createdAt 倒序的平铺行（同材料徽标：首录 / 同文重录 ×n）；
+ *   「进入」= `library:getTranscript` → 共享 handoff（断链仅文稿）→ 跳转提词器；
+ *   每行分类下拉写材料（同材料多行同步）、两段式删除（删除 → 确认/取消）；
+ *   顶部搜索按标题/记录 id 客户端过滤；断链由 sourceStatus 批量探测一次（T5 删除流程保留）；
+ * - 分类管理：CollectionView（左分类栏 + 材料卡片多选 + 目标分类批量移动）。
  */
 export default function RecordsPage(): React.JSX.Element {
   const { t } = useTranslation()
@@ -228,6 +212,8 @@ export default function RecordsPage(): React.JSX.Element {
   const removeRecord = useRecordsStore((state) => state.removeRecord)
   const clearError = useRecordsStore((state) => state.clearError)
 
+  /** 顶部 tab：列表（默认，行为不变）/ 分类管理（收藏夹式） */
+  const [tab, setTab] = useState<'list' | 'collect'>('list')
   /** 进入失败（正文缺失/交接异常）的内联提示；与 store 错误共用一条错误栏 */
   const [enterError, setEnterError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -300,21 +286,63 @@ export default function RecordsPage(): React.JSX.Element {
   const inputClass =
     'w-64 rounded-[8px] border border-line bg-surface-1 px-3 py-1.5 text-xs text-primary outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-accent/60'
 
+  const tabClass = (active: boolean): string =>
+    cn(
+      'h-7 rounded-[8px] px-3 text-xs font-medium transition-colors',
+      active ? 'bg-accent/15 text-accent' : 'text-secondary hover:text-primary'
+    )
+
   return (
-    <div data-testid="records-page" className="mx-auto flex h-full max-w-5xl flex-col gap-4">
+    <div
+      data-testid="records-page"
+      className={cn(
+        'mx-auto flex h-full flex-col gap-4',
+        tab === 'list' ? 'max-w-5xl' : 'max-w-6xl'
+      )}
+    >
       <div className="flex items-center justify-between gap-3">
-        <h2 data-testid="records-title" className="text-sm font-semibold text-primary">
-          {t('records.title')}
-        </h2>
-        <input
-          data-testid="records-search"
-          type="search"
-          value={search}
-          aria-label={t('records.searchPlaceholder')}
-          placeholder={t('records.searchPlaceholder')}
-          onChange={(event) => setSearch(event.target.value)}
-          className={inputClass}
-        />
+        <div className="flex min-w-0 items-center gap-3">
+          <h2 data-testid="records-title" className="shrink-0 text-sm font-semibold text-primary">
+            {t('records.title')}
+          </h2>
+          <div
+            role="tablist"
+            aria-label={t('records.title')}
+            className="flex items-center gap-0.5 rounded-[10px] border border-line bg-surface-2 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="records-tab-list"
+              aria-selected={tab === 'list'}
+              onClick={() => setTab('list')}
+              className={tabClass(tab === 'list')}
+            >
+              {t('records.listTab')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="records-tab-collect"
+              aria-selected={tab === 'collect'}
+              onClick={() => setTab('collect')}
+              className={tabClass(tab === 'collect')}
+            >
+              {t('records.collectTab')}
+            </button>
+          </div>
+        </div>
+        {tab === 'list' && (
+          <input
+            data-testid="records-search"
+            type="search"
+            value={search}
+            aria-label={t('records.searchPlaceholder')}
+            placeholder={t('records.searchPlaceholder')}
+            onChange={(event) => setSearch(event.target.value)}
+            className={inputClass}
+          />
+        )}
       </div>
 
       {message !== null && (
@@ -339,7 +367,9 @@ export default function RecordsPage(): React.JSX.Element {
         </div>
       )}
 
-      {loading && records.length === 0 ? (
+      {tab === 'collect' ? (
+        <CollectionView />
+      ) : loading && records.length === 0 ? (
         <p data-testid="records-loading" className="mt-6 text-center text-xs text-faint">
           {t('records.loading')}
         </p>
