@@ -114,6 +114,7 @@ if (!app.requestSingleInstanceLock()) {
     // AURORA_USER_DATA（dev/e2e）只重定向 userData，默认根随之派生，钩子语义不变。
     // 指针损坏或目标缺失时 deriveDataPaths 回退默认根并 console.warn。
     const {
+      defaultRoot,
       dataRoot,
       cacheDir,
       modelsDir: defaultModelsDir,
@@ -141,7 +142,15 @@ if (!app.requestSingleInstanceLock()) {
     bindSettingsMigrate(ipcMain, {
       settings,
       dialog,
-      currentDirs: { models: modelsDir, exports: exportsDir }
+      currentDirs: { models: modelsDir, exports: exportsDir },
+      // Plan 7 T2（Ruling V1/V2）：kind='dataRoot' 整根迁移——源为当前数据根，
+      // 指针固定在默认根 <userData>/aurora/data-root.json，旧缓存取原 <userData>/cache；
+      // 复制（含旧缓存并入）全部成功后才写指针，重启后 deriveDataPaths 解析到新根。
+      dataRoot: {
+        currentRoot: dataRoot,
+        defaultRoot,
+        legacyCacheDir: join(app.getPath('userData'), 'cache')
+      }
     })
     const practice = createPracticeService(dataRoot)
     bindPractice(ipcMain, practice)

@@ -278,8 +278,11 @@ const zhCN = {
       openDirFailed: '无法打开目录：{{error}}',
       migrate: '迁移',
       migrateConfirm: '将复制现有文件到新目录，重启后生效',
+      migrateDataConfirm:
+        '将把全部数据（设置/模型/记录/导出/缓存）复制到新位置并重启后生效；请先停止识别与播放。旧目录不会被删除，确认无误后可手动清理。',
       migrateConfirmAction: '开始迁移',
       migrated: '已迁移：{{path}}，重启后生效',
+      migratedData: '已迁移全部数据：{{path}}，重启后生效',
       migrateFailed: '迁移失败：{{error}}',
       restartHint: '重启后生效',
       cacheLabel: '缓存',

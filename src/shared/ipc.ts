@@ -22,7 +22,10 @@ export const IPC = {
    * onboardingDone 后渲染层 store 经此通道感知并隐藏向导遮罩。
    */
   settingsChanged: 'settings:changed',
-  /** 存储目录迁移（Plan 6 T6）：dialog 选目标 → 递归复制 → 写 settings → needRestart */
+  /**
+   * 存储目录迁移（Plan 6 T6）：dialog 选目标 → 递归复制 → 写 settings → needRestart；
+   * kind='dataRoot'（Plan 7 T2）：整根复制（含旧 cache 并入）→ 写数据根指针 → needRestart。
+   */
   settingsMigrate: 'settings:migrate',
   /** 缓存统计/清理（Plan 6 T7 / Ruling U3）：范围仅 cache 下 tts/recognition 两子目录 */
   cacheStat: 'cache:stat',
@@ -95,8 +98,12 @@ export interface AppPaths {
   userDataDir: string
 }
 
-/** 可迁移的存储目录种类（设置页「迁移」按钮） */
-export type StorageKind = 'models' | 'exports'
+/**
+ * 可迁移的存储目录种类（设置页「迁移」按钮）：
+ * - models/exports：单目录迁移，复制成功后 patch settings；
+ * - dataRoot：整个数据根迁移（Plan 7 T2），复制成功后写数据根指针，重启生效。
+ */
+export type StorageKind = 'models' | 'exports' | 'dataRoot'
 
 /**
  * settings:migrate 结果：

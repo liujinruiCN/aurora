@@ -281,8 +281,11 @@ const enUS = {
       openDirFailed: 'Could not open the folder: {{error}}',
       migrate: 'Migrate',
       migrateConfirm: 'Existing files will be copied to the new folder and take effect after a restart',
+      migrateDataConfirm:
+        'All data (settings, models, records, exports, cache) will be copied to the new location and take effect after a restart. Stop recognition and playback first. The old folder will not be deleted — remove it manually once verified.',
       migrateConfirmAction: 'Start migration',
       migrated: 'Migrated: {{path}} — restart to apply',
+      migratedData: 'All data migrated: {{path}} — restart to apply',
       migrateFailed: 'Migration failed: {{error}}',
       restartHint: 'Restart to apply',
       cacheLabel: 'Cache',

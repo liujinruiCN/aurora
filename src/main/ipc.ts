@@ -29,7 +29,13 @@ import {
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
 import type { CacheService } from './services/cache'
-import { migrateDirectory } from './services/migrate'
+import { writeDataRootPointer } from './services/data-root'
+import {
+  migrateDataRoot,
+  migrateDirectory,
+  type DataRootMigrationInput,
+  type DataRootMigrationResult
+} from './services/migrate'
 import { MODEL_CATALOG, type DownloadProgress } from './services/models'
 import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
@@ -74,37 +80,72 @@ export function bindSettings(
   })
 }
 
+/** dataRoot 迁移上下文（kind='dataRoot' 必需）：迁移源 / 指针位置 / 旧缓存目录 */
+export interface DataRootMigrateContext {
+  /** 当前解析出的数据根（= deriveDataPaths().dataRoot，迁移源） */
+  currentRoot: string
+  /** 默认根 <userData>/aurora（指针文件固定写在这里，Ruling V2） */
+  defaultRoot: string
+  /** 旧版本缓存 <userData>/cache（存在且目标 cache 为空时并入，Ruling V1） */
+  legacyCacheDir: string
+}
+
 export interface SettingsMigrateDeps {
   /** 迁移成功后写 settings（copy completes BEFORE settings write） */
   settings: Pick<SettingsService, 'patch'>
   /** 原生目录选择框（生产 = electron dialog） */
   dialog: DialogLike
-  /** 启动时解析出的「当前」目录（运行时服务实际使用的路径） */
-  currentDirs: Record<StorageKind, string>
+  /** 启动时解析出的「当前」目录（运行时服务实际使用的路径；仅 models/exports） */
+  currentDirs: Record<Exclude<StorageKind, 'dataRoot'>, string>
   /** 测试注入：递归复制实现（默认 services/migrate.migrateDirectory） */
   migrate?: (current: string, target: string) => Promise<number>
+  /** Plan 7 T2：整根迁移上下文（缺省时 kind='dataRoot' 拒绝） */
+  dataRoot?: DataRootMigrateContext
+  /** 测试注入：整根迁移实现（默认 services/migrate.migrateDataRoot） */
+  migrateDataRoot?: (input: DataRootMigrationInput) => Promise<DataRootMigrationResult>
+  /** 测试注入：指针写入（默认 services/data-root.writeDataRootPointer，复制成功后调用） */
+  writePointer?: (defaultRoot: string, target: string) => void
 }
 
 /**
- * settings:migrate（Plan 6 T6 / Ruling U2）：
- * kind 校验（models/exports）→ 目录对话框（取消返回 `{canceled:true}`）→
- * migrateDirectory 校验（目标必须不存在或为空；同路径/子路径/文件目标拒绝）并递归复制 →
- * 复制成功后才 patch settings.storage.<kind>Dir，返回 `{needRestart:true,target}`；
- * 复制失败直接拒绝，settings 保持指向旧目录（运行时服务不受影响）。
- * 复制失败时 migrateDirectory 会尽力删除本次创建/验证为空的目标目录（T8 rider，可重试）；
- * 而复制成功后 patch settings 失败**不删除目标目录**——数据已完整复制，保留现场优先，
- * 用户可重启后手动恢复或再次迁移（此时目标非空会被拒，属预期）。
+ * settings:migrate（Plan 6 T6 / Ruling U2；Plan 7 T2 扩 kind='dataRoot'）：
+ * kind 校验（models/exports/dataRoot）→ 目录对话框（取消返回 `{canceled:true}`）→
+ * - models/exports：migrateDirectory 校验（目标必须不存在或为空；同路径/子路径/文件目标拒绝）
+ *   并递归复制 → 复制成功后才 patch settings.storage.<kind>Dir；
+ * - dataRoot：migrateDataRoot 整根复制 + 旧 <userData>/cache 并入 → **复制全部成功后才**
+ *   writeDataRootPointer（顺序由测试锁定）→ 不 patch settings（数据根以指针为准）；
+ * 均返回 `{needRestart:true,target}`；复制失败直接拒绝，运行时服务与指针/设置均保持原状。
+ * 复制失败时 migrate 实现会尽力删除本次创建/验证为空的目标目录（T8 rider，可重试）；
+ * 而复制成功后 patch settings / 写指针失败**不删除目标目录**——数据已完整复制，保留现场优先。
  */
 export function bindSettingsMigrate(ipc: IpcHandleLike, deps: SettingsMigrateDeps): void {
   const migrate = deps.migrate ?? migrateDirectory
+  const runDataRootMigration = deps.migrateDataRoot ?? migrateDataRoot
+  const writePointer = deps.writePointer ?? writeDataRootPointer
   ipc.handle(IPC.settingsMigrate, async (_event, payload): Promise<MigrateResult> => {
     const kind = ((payload ?? {}) as { kind?: unknown }).kind
-    if (kind !== 'models' && kind !== 'exports') throw new Error('invalid storage kind')
+    if (kind !== 'models' && kind !== 'exports' && kind !== 'dataRoot') {
+      throw new Error('invalid storage kind')
+    }
+    // dataRoot 依赖在弹对话框前校验：配置缺失直接拒绝，不打扰用户
+    const dataRootContext = kind === 'dataRoot' ? deps.dataRoot : undefined
+    if (kind === 'dataRoot' && !dataRootContext) throw new Error('data root migration unavailable')
     const result = await deps.dialog.showOpenDialog({ properties: ['openDirectory'] })
     if (result.canceled || result.filePaths.length === 0) return { canceled: true }
     const target = result.filePaths[0]
     if (typeof target !== 'string' || target.length === 0) return { canceled: true }
-    const copiedFiles = await migrate(deps.currentDirs[kind], target)
+    if (kind === 'dataRoot' && dataRootContext) {
+      const { filesCopied } = await runDataRootMigration({
+        currentRoot: dataRootContext.currentRoot,
+        legacyCacheDir: dataRootContext.legacyCacheDir,
+        target
+      })
+      // 顺序：整根复制（含旧缓存并入）全部成功后才写指针；指针失败不回滚目标
+      writePointer(dataRootContext.defaultRoot, target)
+      return { canceled: false, needRestart: true, target, copiedFiles: filesCopied }
+    }
+    const dirKind = kind as Exclude<StorageKind, 'dataRoot'>
+    const copiedFiles = await migrate(deps.currentDirs[dirKind], target)
     await deps.settings.patch(
       kind === 'models'
         ? { storage: { modelsDir: target } }

@@ -103,6 +103,116 @@ export async function migrateDirectory(
   return copiedFiles
 }
 
+/** dataRoot 整根迁移入参（Plan 7 T2） */
+export interface DataRootMigrationInput {
+  /** 当前解析出的数据根（迁移源；复制而非移动） */
+  currentRoot: string
+  /** 旧版本缓存 <userData>/cache（目标 cache 缺失/为空时并入；不存在则跳过） */
+  legacyCacheDir: string
+  /** 迁移目标（必须不存在或为空；不得与当前根/旧缓存目录重叠） */
+  target: string
+}
+
+/** 整根迁移结果：filesCopied = 数据根内文件数 + 并入旧缓存的文件数 */
+export interface DataRootMigrationResult {
+  filesCopied: number
+}
+
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(comparable(parent), comparable(child))
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/**
+ * 旧缓存并入（Ruling V1）：仅当旧目录存在且目标 cache 缺失或为空时复制；
+ * 复制过来的根 cache 非空即视为权威内容（跳过旧缓存）。返回并入的文件数。
+ */
+async function mergeLegacyCache(
+  legacyCacheDir: string,
+  cacheTarget: string,
+  io: MigrateIo
+): Promise<number> {
+  const legacyInfo = await statOrNull(legacyCacheDir)
+  if (!legacyInfo || !legacyInfo.isDirectory()) return 0
+  const cacheInfo = await statOrNull(cacheTarget)
+  if (cacheInfo) {
+    if (!cacheInfo.isDirectory()) return 0
+    if ((await readdir(cacheTarget)).length > 0) return 0
+  }
+  const files = await countFiles(legacyCacheDir)
+  await (io.cp ?? cp)(legacyCacheDir, cacheTarget, { recursive: true })
+  return files
+}
+
+/**
+ * 数据根整根迁移（Plan 7 T2 / Rulings V1+V2）：复制整个数据根到空目标，并把旧
+ * `<userData>/cache` 并入 target/cache（目标 cache 缺失/为空时）；指针写入由调用方
+ * 在成功后执行（顺序：copy → 指针，见 settings:migrate）。
+ * - 守卫：目标与当前根相同 / 目标在当前根内 / 当前根在目标内 / 目标与旧缓存重叠
+ *   （相等/内部/包含）一律拒绝——双向嵌套都会让 fs.cp 递归自复制。
+ * - 复制失败（主复制或旧缓存并入）时尽力删除本次创建/验证为空的目标，保证可重试；
+ *   源与旧缓存始终原样保留（复制而非移动，旧目录由用户确认后手动清理）。
+ * - 源缺失时创建空目标并仅并入旧缓存（首启前迁移是合法场景）。
+ */
+export async function migrateDataRoot(
+  input: DataRootMigrationInput,
+  io: MigrateIo = {}
+): Promise<DataRootMigrationResult> {
+  const { currentRoot, legacyCacheDir, target } = input
+  if (comparable(currentRoot) === comparable(target)) {
+    throw new Error('target directory must differ from current directory')
+  }
+  if (isInside(currentRoot, target)) {
+    throw new Error('target directory cannot be inside current directory')
+  }
+  if (isInside(target, currentRoot)) {
+    throw new Error('target directory cannot contain current directory')
+  }
+  if (comparable(legacyCacheDir) === comparable(target) || isInside(legacyCacheDir, target)) {
+    throw new Error('target directory cannot be inside legacy cache directory')
+  }
+  if (isInside(target, legacyCacheDir)) {
+    throw new Error('target directory cannot contain legacy cache directory')
+  }
+
+  const currentAbs = resolve(currentRoot)
+  const legacyAbs = resolve(legacyCacheDir)
+  const targetAbs = resolve(target)
+
+  const targetInfo = await statOrNull(targetAbs)
+  if (targetInfo) {
+    if (!targetInfo.isDirectory()) throw new Error('target must be a directory')
+    if ((await readdir(targetAbs)).length > 0) {
+      throw new Error('target directory must be empty')
+    }
+  }
+
+  const sourceInfo = await statOrNull(currentAbs)
+  if (sourceInfo && !sourceInfo.isDirectory()) {
+    throw new Error('current path must be a directory')
+  }
+
+  let copiedFiles = 0
+  try {
+    await mkdir(targetAbs, { recursive: true })
+    if (sourceInfo) {
+      copiedFiles = await countFiles(currentAbs)
+      await (io.cp ?? cp)(currentAbs, targetAbs, { recursive: true })
+    }
+    copiedFiles += await mergeLegacyCache(legacyAbs, join(targetAbs, 'cache'), io)
+  } catch (err) {
+    // 目标必为本次创建或已验证为空：整次迁移失败删除半成品，保证同一路径可重试；
+    // 清理失败不掩盖原始错误（尽力而为）
+    try {
+      await (io.rm ?? rm)(targetAbs, { recursive: true, force: true })
+    } catch {
+      // best-effort：目标可能被占用/权限不足，交由调用方看到原始迁移错误
+    }
+    throw err
+  }
+  return { filesCopied: copiedFiles }
+}
+
 /** settings.storage 目录偏好（JSON 损坏时字段可能是任意值） */
 export interface StorageDirPrefs {
   modelsDir?: unknown

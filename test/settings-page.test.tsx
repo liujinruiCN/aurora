@@ -3,7 +3,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initI18n } from '../src/renderer/src/lib/i18n'
 import { DEFAULT_SETTINGS, type Language, type ThemePref } from '../src/shared/settings'
-import type { AppPaths, CacheClearResult, CacheStat, MigrateResult } from '../src/shared/ipc'
+import type {
+  AppPaths,
+  CacheClearResult,
+  CacheStat,
+  MigrateResult,
+  StorageKind
+} from '../src/shared/ipc'
 import type { ModelStatus } from '../src/shared/models'
 import { useAppStore } from '../src/renderer/src/state/app'
 import { useToastStore } from '../src/renderer/src/state/toast'
@@ -36,7 +42,7 @@ function stubAurora() {
     },
     settings: {
       migrate: vi.fn(
-        async (kind: 'models' | 'exports'): Promise<MigrateResult> => ({
+        async (kind: StorageKind): Promise<MigrateResult> => ({
           canceled: false,
           needRestart: true,
           target: `D:/aurora/migrated-${kind}`,
@@ -160,6 +166,29 @@ describe('SettingsPage', () => {
 
     expect(aurora.settings.migrate).not.toHaveBeenCalled()
     expect(screen.queryByTestId('migrate-confirm-row-exports')).not.toBeInTheDocument()
+  })
+
+  it('用户数据目录行 migrate-data 两步确认后迁移整个数据根并 toast 重启提示', async () => {
+    const aurora = stubAurora()
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByTestId('migrate-data'))
+
+    // 第一步只展开整根迁移确认文案（强调停识别/重启/旧目录保留），不触发迁移
+    expect(screen.getByTestId('migrate-confirm-row-data')).toHaveTextContent(
+      '将把全部数据（设置/模型/记录/导出/缓存）复制到新位置并重启后生效；请先停止识别与播放。旧目录不会被删除，确认无误后可手动清理。'
+    )
+    expect(aurora.settings.migrate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('migrate-apply-data'))
+    expect(aurora.settings.migrate).toHaveBeenCalledWith('dataRoot')
+    await waitFor(() =>
+      expect(useToastStore.getState().message).toBe(
+        '已迁移全部数据：D:/aurora/migrated-dataRoot，重启后生效'
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('migrate-confirm-row-data')).not.toBeInTheDocument()
+    )
   })
 
   it('对话框取消不提示；迁移失败 toast 错误信息', async () => {
