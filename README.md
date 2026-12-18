@@ -67,12 +67,12 @@ resources/models/      # 开发用模型（fetch-models）：ggml-base.bin、tes
 
 ## 设置页模型管理
 
-设置 → 模型管理列出 catalog 的四个模型（whisper-base、tts-melo、sensevoice、paraformer-zh），每行显示名称、类型、实际/期望大小与「已安装 / 未安装（可选）」状态（`tts-melo` 为 MeloTTS 中英语音包，下载后解包到 `tts-zh/`，本机已有该目录时直接显示「已安装」）：
+设置 → 模型管理列出 catalog 的六个模型（whisper-base、tts-melo、sensevoice、paraformer-zh（可选）、diarize-seg、speaker-embed；后两者为说话人分离模型，合计约 35MB），每行显示名称、类型、实际/期望大小与「已安装 / 未安装（可选）」状态（`tts-melo` 为 MeloTTS 中英语音包，下载后解包到 `tts-zh/`，本机已有该目录时直接显示「已安装」）：
 
 - 未安装：可「下载」（主进程广播进度，结束 toast 提示）或从本地文件「导入」；
 - 已安装：可「删除」（行内二次确认，不弹系统框）。
 
-OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo` 归档条目管理（解包到 `tts-zh/`，`tts-sherpa/` 为手动备用目录），作为未来内核的语音资源保留（桌面端固定系统语音，见已知限制）。存储卡可查看并打开模型 / 导出 / 用户数据三个目录。
+OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo` 归档条目管理（解包到 `tts-zh/`，`tts-sherpa/` 为手动备用目录），作为未来内核的语音资源保留（桌面端固定系统语音，见已知限制）。存储卡可查看并打开模型 / 导出 / 用户数据三个目录，支持把模型目录与导出目录「迁移」到自定义位置（重启生效），并可查看与一键清除 TTS/识别临时缓存。
 
 ## 已知限制
 
