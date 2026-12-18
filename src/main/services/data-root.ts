@@ -1,37 +1,86 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { execFile, execFileSync } from 'node:child_process'
+import { statSync } from 'node:fs'
+import { isAbsolute, join, normalize, resolve } from 'node:path'
 
 /**
- * 数据根指针（Plan 7 T1 / Rulings V1+V2）：
- * - 磁盘布局：默认数据根 `<userData>/aurora`；用户在设置页迁移后可指向任意目录。
- * - 指针固定存放于 `<defaultRoot>/data-root.json`，内容 `{version:1, path}`（绝对路径）。
- *   指针随默认根走（迁移目标里再出现指针不影响解析——解析只读默认根下的这一个文件）。
- * - 解析失败（JSON 损坏 / 形状不合法 / 未知版本 / 目标缺失或不可用）→ 回退默认根并
- *   console.warn；指针文件原样保留，绝不自动删除（V2：留给用户或后续迁移重写）。
- * - 同步 fs：解析必须发生在任何异步服务构建之前（boot 顺序确定性），文件仅几十字节，
- *   主进程启动期同步读取代价可忽略；写入同理由迁移 IPC 在复制完成后同步落盘。
+ * 用户数据位置（Plan 7 R / Rulings W1+W2——取代旧的指针文件方案）：
+ * - 位置记录在 `HKCU\Software\Aurora`：`DataRoot`（REG_SZ，新 userData 根）与
+ *   `CleanupOld`（REG_SZ，迁移前的旧 userData，下次启动清理）。
+ * - 启动最早期（app ready 之前）读 `DataRoot` 并 `app.setPath('userData', 值)`：
+ *   迁移后默认目录不留任何文件，仅注册表保留一条位置记录（唯一的系统集成）。
+ * - 校验：绝对路径 + 目标存在且是目录；缺失/非法值 → 忽略并回退默认 userData
+ *   （非法但已设置的值 console.warn，指针文件时代用户可自诊断）。
+ * - 迁移：复制整个 userData 树 → 写 DataRoot → 写 CleanupOld → 重启；下次启动在新根
+ *   运行时异步 `rmdir /s /q` 清理旧目录（重启后旧 profile 的锁文件自然释放），随后删除
+ *   CleanupOld。任何失败都不得先写注册表（复制成功是写入的前置）。
+ * - AURORA_USER_DATA（dev/e2e）优先且完全跳过注册表：本模块的函数在测试中一律注入
+ *   假 exec/spawn，绝不触碰真实 HKCU。
  */
 
-export const POINTER_FILE = 'data-root.json'
-export const POINTER_VERSION = 1
+export const REG_KEY = 'HKCU\\Software\\Aurora'
+export const REG_VALUE_DATA_ROOT = 'DataRoot'
+export const REG_VALUE_CLEANUP_OLD = 'CleanupOld'
 
-/** 指针文件内容（版本化，便于以后不兼容演进） */
-export interface DataRootPointer {
-  version: number
-  path: string
+/** 注册表读写端口（生产 = createRegistryOps；测试注入假实现，绝不触碰真实 HKCU） */
+export interface RegistryOps {
+  /** 读 REG_SZ 值；缺失/读取失败/输出不可解析 → null */
+  query(name: string): string | null
+  /** 写 REG_SZ 值（建键 + /f 覆盖）；失败仅告警，不抛出 */
+  set(name: string, value: string): void
+  /** 删除值；缺失/失败均静默（no-op） */
+  remove(name: string): void
 }
 
-function pointerFilePath(defaultRoot: string): string {
-  return join(defaultRoot, POINTER_FILE)
+/** `reg query` 成功输出里的值行：`    DataRoot    REG_SZ    D:\Aurora`（空白容忍） */
+function parseRegValue(output: string, name: string): string | null {
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\S+)\s+REG_SZ\s+(.*)$/.exec(line)
+    if (match === null) continue
+    if (match[1]?.toLowerCase() !== name.toLowerCase()) continue
+    const value = match[2]?.trim() ?? ''
+    return value.length > 0 ? value : null
+  }
+  return null
 }
 
-/** 回退告警统一格式：带上指针文件与原因，便于用户按日志定位 */
-function warnFallback(defaultRoot: string, file: string, reason: string): void {
-  console.warn(`[aurora] data-root pointer ignored (${reason}); using default root ${defaultRoot} [${file}]`)
+/**
+ * reg.exe 后端（参数一律 argv 数组，避免 shell 拼接；windowsHide 防黑框）。
+ * query 失败 → null；set/remove 失败 → 告警/no-op（迁移主流程不因注册表权限崩溃）。
+ */
+export function createRegistryOps(exec: typeof execFileSync = execFileSync): RegistryOps {
+  const run = (args: string[]): string | null => {
+    try {
+      const out = exec('reg', args, { encoding: 'utf8', windowsHide: true })
+      return typeof out === 'string' ? out : String(out)
+    } catch {
+      return null
+    }
+  }
+  return {
+    query(name) {
+      const out = run(['query', REG_KEY, '/v', name])
+      return out === null ? null : parseRegValue(out, name)
+    },
+    set(name, value) {
+      const out = run(['add', REG_KEY, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
+      if (out === null) console.warn(`[aurora] registry write failed: ${REG_KEY}\\${name}`)
+    },
+    remove(name) {
+      run(['delete', REG_KEY, '/v', name, '/f'])
+    }
+  }
 }
 
-/** 目标必须是已存在的目录（缺失/被文件占用/无权限均视为不可用 → 回退） */
-function isUsableDir(path: string): boolean {
+/** 路径比较口径：Windows 大小写不敏感（resolve 消除尾分隔符/相对段） */
+function samePath(a: string, b: string): boolean {
+  const left = resolve(a)
+  const right = resolve(b)
+  return process.platform === 'win32'
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right
+}
+
+function isExistingDirectory(path: string): boolean {
   try {
     return statSync(path).isDirectory()
   } catch {
@@ -40,79 +89,97 @@ function isUsableDir(path: string): boolean {
 }
 
 /**
- * 解析启动数据根：读 `<defaultRoot>/data-root.json`。
- * - 无指针 → defaultRoot；
- * - 有效指针（version=1、绝对路径、目标目录存在）→ 指针目标；
- * - 其余一律 defaultRoot + console.warn（指针不动）。
+ * 启动 override 解析（W1）：注册表 DataRoot → 新 userData；无效/缺失/与默认相同时 null。
+ * 已设置但不可用的值必须告警（用户手动改坏注册表时可在日志定位）；默认相等视为无事发生。
  */
-export function resolveDataRoot(defaultRoot: string): string {
-  const file = pointerFilePath(defaultRoot)
-  let raw: string
-  try {
-    raw = readFileSync(file, 'utf8')
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return defaultRoot
-    warnFallback(defaultRoot, file, `unreadable: ${(err as Error).message}`)
-    return defaultRoot
+export function resolveUserDataOverride(
+  defaultUserData: string,
+  ops: RegistryOps
+): string | null {
+  const raw = ops.query(REG_VALUE_DATA_ROOT)
+  if (raw === null) return null
+  const value = raw.trim()
+  if (value.length === 0) return null
+  if (!isAbsolute(value)) {
+    console.warn(`[aurora] registry data root ignored (not absolute): ${value}`)
+    return null
   }
+  const normalized = normalize(value)
+  if (!isExistingDirectory(normalized)) {
+    console.warn(`[aurora] registry data root ignored (missing or not a directory): ${normalized}`)
+    return null
+  }
+  if (samePath(normalized, defaultUserData)) return null
+  return normalized
+}
 
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    warnFallback(defaultRoot, file, 'invalid JSON')
-    return defaultRoot
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    warnFallback(defaultRoot, file, 'not a pointer object')
-    return defaultRoot
-  }
-  const { version, path } = parsed as Partial<DataRootPointer>
-  // 未知版本按损坏处理（回退 + 告警），不尝试猜测语义
-  if (version !== POINTER_VERSION) {
-    warnFallback(defaultRoot, file, `unsupported version ${String(version)}`)
-    return defaultRoot
-  }
-  // 指针只接受绝对路径：相对路径会随 CWD 漂移（dev/build 启动目录不同）
-  if (typeof path !== 'string' || path.trim().length === 0 || !isAbsolute(path)) {
-    warnFallback(defaultRoot, file, 'path must be an absolute string')
-    return defaultRoot
-  }
-  if (!isUsableDir(path)) {
-    warnFallback(defaultRoot, file, `target missing or not a directory: ${path}`)
-    return defaultRoot
-  }
-  return path
+export interface CleanupDeps {
+  /** 当前（新）userData：待清理目录与它相同时绝不删除 */
+  currentUserData: string
+  /** AURORA_USER_DATA 钩子场景整体跳过（由调用方传入，便于测试） */
+  skip?: boolean
+  /** 异步执行器（默认 execFile('cmd', ...)，不 detached、忽略结果） */
+  spawn?: (command: string, args: string[]) => Promise<void>
+}
+
+/** 默认执行器：cmd /c rmdir /s /q（非 detached；调用方等待结束后删 CleanupOld） */
+export function spawnRmdir(command: string, args: string[]): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    execFile(command, args, { windowsHide: true }, (err) => {
+      if (err) reject(err)
+      else resolvePromise()
+    })
+  })
 }
 
 /**
- * 原子写入数据根指针（tmp + rename，同卷 rename 不产生半写文件）。
- * 供迁移在复制全部完成之后调用（顺序由调用方保证：copy 成功先于指针）。
+ * 启动异步清理（W2）：CleanupOld 存在且为绝对路径、≠当前 userData、目录仍存在时
+ * `cmd /c rmdir /s /q <old>`；无论成功或失败（尽力而为）都删除 CleanupOld，避免每次
+ * 启动重复尝试。skip（AURORA_USER_DATA）时完全不读注册表。本函数不抛错。
  */
-export function writeDataRootPointer(defaultRoot: string, target: string): void {
-  mkdirSync(defaultRoot, { recursive: true })
-  const file = pointerFilePath(defaultRoot)
-  const tmp = `${file}.tmp`
-  const payload: DataRootPointer = { version: POINTER_VERSION, path: target }
-  try {
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8')
-    renameSync(tmp, file)
-  } catch (err) {
-    // 尽力清理半成品 tmp，不掩盖原始错误
-    try {
-      rmSync(tmp, { force: true })
-    } catch {
-      // best-effort
-    }
-    throw err
+export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Promise<void> {
+  if (deps.skip === true) return
+  const raw = ops.query(REG_VALUE_CLEANUP_OLD)
+  if (raw === null) return
+  const old = raw.trim()
+  if (old.length === 0) {
+    ops.remove(REG_VALUE_CLEANUP_OLD)
+    return
   }
+  if (!isAbsolute(old)) {
+    console.warn(`[aurora] stale user data cleanup skipped (not absolute): ${old}`)
+    ops.remove(REG_VALUE_CLEANUP_OLD)
+    return
+  }
+  const normalized = normalize(old)
+  if (samePath(normalized, deps.currentUserData)) {
+    // 防御：记录与当前根相同（配置异常）时绝不删除正在使用的目录
+    ops.remove(REG_VALUE_CLEANUP_OLD)
+    return
+  }
+  if (!isExistingDirectory(normalized)) {
+    console.info(`[aurora] old user data already gone: ${normalized}`)
+    ops.remove(REG_VALUE_CLEANUP_OLD)
+    return
+  }
+  const spawn = deps.spawn ?? spawnRmdir
+  try {
+    await spawn('cmd', ['/c', 'rmdir', '/s', '/q', normalized])
+    console.info(`[aurora] old user data removed: ${normalized}`)
+  } catch (err) {
+    console.warn(
+      `[aurora] old user data cleanup failed (${normalized}): ${(err as Error).message}`
+    )
+  }
+  // 成功或失败都消费掉记录（失败不阻塞启动，残留目录交由用户手动处理）
+  ops.remove(REG_VALUE_CLEANUP_OLD)
 }
 
 /** boot 推导出的全部数据路径（apps 一律以 dataRoot 为基，Plan 7 语义） */
 export interface DataPaths {
-  /** 默认根 `<userData>/aurora`（指针永远读这里；Task 2 迁移写这里） */
+  /** 默认根 `<userData>/aurora`（userData 自身已由注册表重定位，这里始终等于 dataRoot） */
   defaultRoot: string
-  /** 解析后的数据根（settings/记录库/practice 的基） */
+  /** 数据根 `<userData>/aurora`（settings/记录库/practice 的基） */
   dataRoot: string
   /** 缓存根 `<dataRoot>/cache`（Ruling V1：缓存归属数据根，随迁移走） */
   cacheDir: string
@@ -125,14 +192,14 @@ export interface DataPaths {
 }
 
 /**
- * 纯路径推导（除读指针文件外无副作用）：main/index.ts 只把 `app.getPath('userData')`
+ * 纯路径推导（无副作用）：main/index.ts 只把解析后的 `app.getPath('userData')`
  * 交进来，boot wiring 的路径组合因此可在单测里以临时 userData 完整覆盖。
+ * userData 的迁移在更早阶段（注册表 → app.setPath）完成，这里不再解析任何指针。
  */
 export function deriveDataPaths(userData: string): DataPaths {
-  const defaultRoot = join(userData, 'aurora')
-  const dataRoot = resolveDataRoot(defaultRoot)
+  const dataRoot = join(userData, 'aurora')
   return {
-    defaultRoot,
+    defaultRoot: dataRoot,
     dataRoot,
     cacheDir: join(dataRoot, 'cache'),
     modelsDir: join(dataRoot, 'models'),

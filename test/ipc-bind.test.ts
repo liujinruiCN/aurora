@@ -17,8 +17,8 @@ import {
   bindWindow
 } from '../src/main/ipc'
 import { createCacheService } from '../src/main/services/cache'
-import { resolveDataRoot } from '../src/main/services/data-root'
-import { migrateDirectory, type DataRootMigrationInput } from '../src/main/services/migrate'
+import { REG_VALUE_CLEANUP_OLD, REG_VALUE_DATA_ROOT, type RegistryOps } from '../src/main/services/data-root'
+import { migrateDirectory, type UserDataMigrationInput } from '../src/main/services/migrate'
 import { createSettingsService } from '../src/main/services/settings'
 import type { LibraryService } from '../src/main/services/library'
 import type { RecognitionService } from '../src/main/services/recognition'
@@ -133,7 +133,7 @@ describe('bindSettingsMigrate（Plan 6 T6 存储目录迁移）', () => {
     const migrate = vi.fn(async () => 1)
     bindSettingsMigrate(ipc, { settings, dialog, currentDirs, migrate })
 
-    for (const payload of [{ kind: 'cache' }, { kind: 42 }, {}, null]) {
+    for (const payload of [{ kind: 'cache' }, { kind: 'dataRoot' }, { kind: 42 }, {}, null]) {
       await expect(ipc.invoke(IPC.settingsMigrate, payload)).rejects.toThrow('invalid storage kind')
     }
     expect(dialog.showOpenDialog).not.toHaveBeenCalled()
@@ -258,17 +258,12 @@ describe('bindSettingsMigrate（Plan 6 T6 存储目录迁移）', () => {
   })
 })
 
-describe('bindSettingsMigrate kind=dataRoot（Plan 7 T2 整根迁移）', () => {
+describe('bindSettingsMigrate kind=userData（Plan 7 R 整树迁移 + 注册表位置记录）', () => {
   const currentDirs = {
     models: 'D:/userData/aurora/models',
     exports: 'D:/userData/aurora/exports'
   } as const
-  /** 默认布局：dataRoot 尚未迁移 = defaultRoot */
-  const context = {
-    currentRoot: 'D:/userData/aurora',
-    defaultRoot: 'D:/userData/aurora',
-    legacyCacheDir: 'D:/userData/cache'
-  }
+  const context = { currentUserData: 'D:/userData' }
 
   function fakeDialog(target: string | null) {
     return {
@@ -289,162 +284,209 @@ describe('bindSettingsMigrate kind=dataRoot（Plan 7 T2 整根迁移）', () => 
     }
   }
 
-  it('整根复制完成后才写指针；不 patch settings，返回 needRestart/target/copiedFiles', async () => {
+  /** 注册表桩：记录调用序（set/remove）并保存写入值（绝不触碰真实 HKCU） */
+  function fakeRegistry(order: string[]) {
+    const values: Record<string, string> = {}
+    const ops: RegistryOps = {
+      query: () => null,
+      set(name, value) {
+        order.push(`set:${name}`)
+        values[name] = value
+      },
+      remove(name) {
+        order.push(`remove:${name}`)
+      }
+    }
+    return { ops, values }
+  }
+
+  it('整树复制成功后写注册表：DataRoot 先、CleanupOld 后；不 patch settings', async () => {
     const ipc = fakeIpc()
     const order: string[] = []
-    const target = 'E:/aurora-root'
+    const target = 'E:/aurora-user-data'
     const dialog = fakeDialog(target)
     const settings = fakeSettings(order)
-    const migrateDataRoot = vi.fn(async (input: DataRootMigrationInput) => {
+    const migrateUserData = vi.fn(async (input: UserDataMigrationInput) => {
       order.push('copy')
-      expect(input).toEqual({
-        currentRoot: context.currentRoot,
-        legacyCacheDir: context.legacyCacheDir,
-        target
-      })
+      expect(input).toEqual({ currentUserData: context.currentUserData, target })
       return { filesCopied: 7 }
     })
-    const writePointer = vi.fn((defaultRoot: string, to: string) => {
-      order.push('pointer')
-      expect(defaultRoot).toBe(context.defaultRoot)
-      expect(to).toBe(target)
-    })
+    const registry = fakeRegistry(order)
     bindSettingsMigrate(ipc, {
       settings,
       dialog,
       currentDirs,
-      dataRoot: context,
-      migrateDataRoot,
-      writePointer
+      userData: context,
+      registry: registry.ops,
+      migrateUserData
     })
 
-    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'dataRoot' })).resolves.toEqual({
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).resolves.toEqual({
       canceled: false,
       needRestart: true,
       target,
       copiedFiles: 7
     })
-    expect(order).toEqual(['copy', 'pointer'])
+    // 顺序（W2）：copy → set DataRoot → set CleanupOld；settings 永不写（位置以注册表为准）
+    expect(order).toEqual(['copy', `set:${REG_VALUE_DATA_ROOT}`, `set:${REG_VALUE_CLEANUP_OLD}`])
+    expect(registry.values).toEqual({
+      [REG_VALUE_DATA_ROOT]: target,
+      [REG_VALUE_CLEANUP_OLD]: context.currentUserData
+    })
     expect(settings.patch).not.toHaveBeenCalled()
     expect(dialog.showOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory'] })
   })
 
-  it('复制失败时拒绝：不写指针、不 patch settings（复制是写指针的前置条件）', async () => {
+  it('复制失败：不写注册表、不 patch settings（注册表只在复制成功后落盘）', async () => {
     const ipc = fakeIpc()
-    const dialog = fakeDialog('E:/aurora-root')
-    const settings = fakeSettings([])
-    const migrateDataRoot = vi.fn(async () => {
+    const order: string[] = []
+    const dialog = fakeDialog('E:/aurora-user-data')
+    const settings = fakeSettings(order)
+    const registry = fakeRegistry(order)
+    const migrateUserData = vi.fn(async () => {
       throw new Error('target directory must be empty')
     })
-    const writePointer = vi.fn()
     bindSettingsMigrate(ipc, {
       settings,
       dialog,
       currentDirs,
-      dataRoot: context,
-      migrateDataRoot,
-      writePointer
+      userData: context,
+      registry: registry.ops,
+      migrateUserData
     })
 
-    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'dataRoot' })).rejects.toThrow(
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).rejects.toThrow(
       'target directory must be empty'
     )
-    expect(writePointer).not.toHaveBeenCalled()
+    expect(order).toEqual([])
     expect(settings.patch).not.toHaveBeenCalled()
   })
 
-  it('kind=dataRoot 缺数据根上下文时拒绝且不打开对话框', async () => {
+  it('kind=userData 缺上下文时拒绝且不打开对话框（dev/e2e 注册表停用路径）', async () => {
     const ipc = fakeIpc()
-    const dialog = fakeDialog('E:/aurora-root')
+    const dialog = fakeDialog('E:/aurora-user-data')
     const settings = fakeSettings([])
     bindSettingsMigrate(ipc, { settings, dialog, currentDirs })
 
-    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'dataRoot' })).rejects.toThrow(
-      'data root migration unavailable'
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).rejects.toThrow(
+      'user data migration unavailable'
     )
     expect(dialog.showOpenDialog).not.toHaveBeenCalled()
     expect(settings.patch).not.toHaveBeenCalled()
   })
 
-  it('复制成功但写指针失败：拒绝但保留目标文件；settings 未落盘、无指针文件', async () => {
-    const tmpRoot = await mkdtemp(join(tmpdir(), 'aurora-ipc-dataroot-'))
+  it('注册表写失败（ops no-op）不做补偿删除：复制已完成，目标保留现场', async () => {
+    const tmpRoot = await mkdtemp(join(tmpdir(), 'aurora-ipc-userdata-'))
     try {
       const userData = join(tmpRoot, 'userData')
-      const current = join(userData, 'aurora')
-      const target = join(tmpRoot, 'new-root')
-      await mkdir(current, { recursive: true })
-      await writeFile(join(current, 'settings.json'), '{"theme":"light"}', 'utf8')
+      const target = join(tmpRoot, 'new-user-data')
+      await mkdir(join(userData, 'aurora'), { recursive: true })
+      await writeFile(join(userData, 'aurora', 'settings.json'), '{}', 'utf8')
 
       const ipc = fakeIpc()
       const dialog = fakeDialog(target)
-      const settings = createSettingsService(userData)
-      const patch = vi.spyOn(settings, 'patch')
+      const settings = fakeSettings([])
+      // set 抛错不会被调用方捕获吗？RegistryOps 契约是 no-op——这里验证 binder 不额外补偿删除
+      const registry: RegistryOps = {
+        query: () => null,
+        set: () => undefined,
+        remove: () => undefined
+      }
       bindSettingsMigrate(ipc, {
         settings,
         dialog,
         currentDirs,
-        dataRoot: {
-          currentRoot: current,
-          defaultRoot: current,
-          legacyCacheDir: join(userData, 'cache')
-        },
-        writePointer: () => {
-          throw new Error('pointer boom')
-        }
+        userData: { currentUserData: userData },
+        registry
       })
 
-      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'dataRoot' })).rejects.toThrow(
-        'pointer boom'
-      )
-      // 保留现场优先：复制已完成，目标文件不回滚
-      expect(await readFile(join(target, 'settings.json'), 'utf8')).toBe('{"theme":"light"}')
-      // 指针未写入，settings 从未 patch
-      await expect(readFile(join(current, 'data-root.json'), 'utf8')).rejects.toThrow()
-      expect(patch).not.toHaveBeenCalled()
+      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).resolves.toEqual({
+        canceled: false,
+        needRestart: true,
+        target,
+        copiedFiles: 1
+      })
+      expect(await readFile(join(target, 'aurora', 'settings.json'), 'utf8')).toBe('{}')
     } finally {
       await rm(tmpRoot, { recursive: true, force: true })
     }
   })
 
-  it('迁移全链路（真实复制+真实指针）：下一次启动 resolveDataRoot 指向目标', async () => {
+  it('迁移全链路（真实整树复制 + 假注册表）：目标树完整、注册表记录新旧位置、无指针文件', async () => {
     const tmpRoot = await mkdtemp(join(tmpdir(), 'aurora-ipc-boot-'))
     try {
       const userData = join(tmpRoot, 'userData')
-      const defaultRoot = join(userData, 'aurora')
-      const target = join(tmpRoot, 'moved-root')
-      await mkdir(defaultRoot, { recursive: true })
-      await writeFile(join(defaultRoot, 'settings.json'), '{}', 'utf8')
-      // 旧 <userData>/cache 存在：整根迁移时并入 target/cache（V1）
+      const target = join(tmpRoot, 'moved-user-data')
+      await mkdir(join(userData, 'aurora'), { recursive: true })
       await mkdir(join(userData, 'cache', 'tts'), { recursive: true })
+      await writeFile(join(userData, 'aurora', 'settings.json'), '{}', 'utf8')
+      // 旧缓存位于 userData 根：整树复制天然涵盖（不再有并入特例）
       await writeFile(join(userData, 'cache', 'tts', 'c.wav'), 'wav', 'utf8')
 
       const ipc = fakeIpc()
       const dialog = fakeDialog(target)
-      const settings = createSettingsService(userData)
-      // migrateDataRoot/writePointer 缺省 = 生产实现
+      const settings = fakeSettings([])
+      const registry = fakeRegistry([])
+      // migrateUserData 缺省 = 生产实现
       bindSettingsMigrate(ipc, {
         settings,
         dialog,
         currentDirs,
-        dataRoot: {
-          currentRoot: defaultRoot,
-          defaultRoot,
-          legacyCacheDir: join(userData, 'cache')
-        }
+        userData: { currentUserData: userData },
+        registry: registry.ops
       })
 
-      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'dataRoot' })).resolves.toEqual({
+      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).resolves.toEqual({
         canceled: false,
         needRestart: true,
         target,
         copiedFiles: 2
       })
-      // 单次 fake boot 断言：重启后数据根解析到迁移目标
-      expect(resolveDataRoot(defaultRoot)).toBe(target)
-      expect(await readFile(join(target, 'settings.json'), 'utf8')).toBe('{}')
+      expect(await readFile(join(target, 'aurora', 'settings.json'), 'utf8')).toBe('{}')
       expect(await readFile(join(target, 'cache', 'tts', 'c.wav'), 'utf8')).toBe('wav')
-      // 默认根保留（复制而非移动），指针就位于默认根下
-      expect(await readFile(join(defaultRoot, 'settings.json'), 'utf8')).toBe('{}')
+      expect(registry.values).toEqual({
+        [REG_VALUE_DATA_ROOT]: target,
+        [REG_VALUE_CLEANUP_OLD]: userData
+      })
+      // 复制而非移动：旧树保留（由下次启动的 CleanupOld 清理）
+      expect(await readFile(join(userData, 'aurora', 'settings.json'), 'utf8')).toBe('{}')
+      // 指针文件方案已删除：任何层级都不应再出现 data-root.json
+      await expect(readFile(join(userData, 'data-root.json'), 'utf8')).rejects.toThrow()
+      await expect(readFile(join(userData, 'aurora', 'data-root.json'), 'utf8')).rejects.toThrow()
+      await expect(readFile(join(target, 'data-root.json'), 'utf8')).rejects.toThrow()
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('复制“成功”但抽查失败（无 settings.json/aurora）：拒绝、清理目标、注册表零调用', async () => {
+    const tmpRoot = await mkdtemp(join(tmpdir(), 'aurora-ipc-sanity-'))
+    try {
+      // 只有 Chromium 文件的 userData：复制成功但缺数据标志物
+      const userData = join(tmpRoot, 'userData')
+      const target = join(tmpRoot, 'new-user-data')
+      await mkdir(userData, { recursive: true })
+      await writeFile(join(userData, 'Preferences'), '{}', 'utf8')
+
+      const ipc = fakeIpc()
+      const dialog = fakeDialog(target)
+      const settings = fakeSettings([])
+      const order: string[] = []
+      const registry = fakeRegistry(order)
+      bindSettingsMigrate(ipc, {
+        settings,
+        dialog,
+        currentDirs,
+        userData: { currentUserData: userData },
+        registry: registry.ops
+      })
+
+      await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'userData' })).rejects.toThrow(
+        'user data copy verification failed'
+      )
+      // 抽查失败按复制失败处理：目标清理、注册表从未写过
+      await expect(readFile(join(target, 'Preferences'), 'utf8')).rejects.toThrow()
+      expect(order).toEqual([])
     } finally {
       await rm(tmpRoot, { recursive: true, force: true })
     }

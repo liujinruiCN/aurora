@@ -44,7 +44,8 @@ interface PathRow {
  * - 外观：主题三选 + 语言下拉，复用全局 useAppStore（与顶栏一致，持久化）；
  * - 存储：`app:paths` 展示模型/导出/用户数据目录，「打开目录」走主进程白名单 openDir；
  *   模型/导出行另有「迁移」（Plan 6 T6）：两步确认后由主进程复制目录并写 settings，重启生效；
- *   用户数据目录行另有「迁移」（Plan 7 T2）：整根复制（含旧缓存并入）后写数据根指针，重启生效；
+ *   用户数据目录行另有「迁移」（Plan 7 R）：整树复制全部数据并记录新位置到注册表，
+ *   重启生效且自动清理旧位置（默认目录不留任何文件）；
  * - 模型管理：ModelManager（下载进度事件、导入、删除）。
  */
 export default function SettingsPage(): React.JSX.Element {
@@ -113,7 +114,7 @@ export default function SettingsPage(): React.JSX.Element {
   }
 
   /**
-   * 第二步：主进程弹目录框 → 递归复制到空目标 → 写 settings（dataRoot 写指针）。
+   * 第二步：主进程弹目录框 → 递归复制到空目标 → 写 settings（userData 写注册表位置记录）。
    * 取消（对话框/参数）静默收起；成功 toast 目标路径并提示重启（运行时服务仍用旧目录）。
    */
   const migrateDir = async (kind: StorageKind): Promise<void> => {
@@ -122,7 +123,7 @@ export default function SettingsPage(): React.JSX.Element {
       const result = await window.aurora.settings.migrate(kind)
       if (!result.canceled) {
         useToastStore.getState().show(
-          t(kind === 'dataRoot' ? 'settings.migratedData' : 'settings.migrated', {
+          t(kind === 'userData' ? 'settings.migratedData' : 'settings.migrated', {
             path: result.target
           })
         )
@@ -176,8 +177,8 @@ export default function SettingsPage(): React.JSX.Element {
       path: paths?.userDataDir,
       testId: 'settings-user-data-dir',
       openTestId: 'settings-open-user-data-dir',
-      // Plan 7 T2：整个数据根迁移（复制全部数据 + 写指针，重启生效）
-      migrateKind: 'dataRoot',
+      // Plan 7 R：整个用户数据目录迁移（整树复制 + 注册表位置记录 + 重启清理旧位置）
+      migrateKind: 'userData',
       migrateTestId: 'data',
       migrateConfirmKey: 'settings.migrateDataConfirm'
     }

@@ -24,7 +24,8 @@ export const IPC = {
   settingsChanged: 'settings:changed',
   /**
    * 存储目录迁移（Plan 6 T6）：dialog 选目标 → 递归复制 → 写 settings → needRestart；
-   * kind='dataRoot'（Plan 7 T2）：整根复制（含旧 cache 并入）→ 写数据根指针 → needRestart。
+   * kind='userData'（Plan 7 R）：整树复制当前 userData → 写注册表位置记录 → needRestart，
+   * 重启后自动清理旧位置（默认目录最终不留任何文件）。
    */
   settingsMigrate: 'settings:migrate',
   /** 缓存统计/清理（Plan 6 T7 / Ruling U3）：范围仅 cache 下 tts/recognition 两子目录 */
@@ -101,9 +102,10 @@ export interface AppPaths {
 /**
  * 可迁移的存储目录种类（设置页「迁移」按钮）：
  * - models/exports：单目录迁移，复制成功后 patch settings；
- * - dataRoot：整个数据根迁移（Plan 7 T2），复制成功后写数据根指针，重启生效。
+ * - userData：整个用户数据目录迁移（Plan 7 R），整树复制成功后写注册表位置记录
+ *   （HKCU\Software\Aurora），重启生效并在下次启动清理旧位置。
  */
-export type StorageKind = 'models' | 'exports' | 'dataRoot'
+export type StorageKind = 'models' | 'exports' | 'userData'
 
 /**
  * settings:migrate 结果：

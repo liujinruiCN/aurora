@@ -168,22 +168,22 @@ describe('SettingsPage', () => {
     expect(screen.queryByTestId('migrate-confirm-row-exports')).not.toBeInTheDocument()
   })
 
-  it('用户数据目录行 migrate-data 两步确认后迁移整个数据根并 toast 重启提示', async () => {
+  it('用户数据目录行 migrate-data 两步确认后迁移整个 userData 并 toast 重启/清理提示', async () => {
     const aurora = stubAurora()
     render(<SettingsPage />)
     fireEvent.click(screen.getByTestId('migrate-data'))
 
-    // 第一步只展开整根迁移确认文案（强调停识别/重启/旧目录保留），不触发迁移
+    // 第一步只展开整树迁移确认文案（强调注册表记录/停识别/重启/自动清理旧位置），不触发迁移
     expect(screen.getByTestId('migrate-confirm-row-data')).toHaveTextContent(
-      '将把全部数据（设置/模型/记录/导出/缓存）复制到新位置并重启后生效；请先停止识别与播放。旧目录不会被删除，确认无误后可手动清理。'
+      '将迁移全部数据（设置/模型/记录/导出/缓存）到新位置，之后自动清理旧位置；仅会在注册表保留一个位置记录。完成后需重启，请先停止识别与播放。'
     )
     expect(aurora.settings.migrate).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByTestId('migrate-apply-data'))
-    expect(aurora.settings.migrate).toHaveBeenCalledWith('dataRoot')
+    expect(aurora.settings.migrate).toHaveBeenCalledWith('userData')
     await waitFor(() =>
       expect(useToastStore.getState().message).toBe(
-        '已迁移全部数据：D:/aurora/migrated-dataRoot，重启后生效'
+        '已迁移到 D:/aurora/migrated-userData，重启后生效并将清理旧数据。'
       )
     )
     await waitFor(() =>

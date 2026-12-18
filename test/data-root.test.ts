@@ -1,177 +1,315 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, normalize } from 'node:path'
+import type { execFileSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  POINTER_FILE,
+  REG_KEY,
+  REG_VALUE_CLEANUP_OLD,
+  REG_VALUE_DATA_ROOT,
+  createRegistryOps,
   deriveDataPaths,
-  resolveDataRoot,
-  writeDataRootPointer
+  resolveUserDataOverride,
+  runPendingCleanup,
+  type RegistryOps
 } from '../src/main/services/data-root'
 
 let root: string
 let warn: ReturnType<typeof vi.spyOn>
+let info: ReturnType<typeof vi.spyOn>
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'aurora-dataroot-'))
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  info = vi.spyOn(console, 'info').mockImplementation(() => {})
 })
 afterEach(async () => {
   warn.mockRestore()
+  info.mockRestore()
   await rm(root, { recursive: true, force: true })
 })
 
-async function writePointer(defaultRoot: string, payload: unknown): Promise<void> {
-  await mkdir(defaultRoot, { recursive: true })
-  await writeFile(join(defaultRoot, POINTER_FILE), JSON.stringify(payload), 'utf8')
+/** 假注册表端口：记录调用序，值表可注入 */
+function fakeOps(values: Record<string, string | null> = {}) {
+  const calls: string[] = []
+  const ops: RegistryOps = {
+    query(name) {
+      calls.push(`query:${name}`)
+      return values[name] ?? null
+    },
+    set(name, value) {
+      calls.push(`set:${name}:${value}`)
+    },
+    remove(name) {
+      calls.push(`remove:${name}`)
+    }
+  }
+  return { ops, calls }
 }
 
-describe('resolveDataRoot（Plan 7 T1 / Ruling V2）', () => {
-  it('无指针文件 → 默认根（不告警）', () => {
-    const defaultRoot = join(root, 'aurora')
+/** 假 execFileSync：捕获 argv/options，按注入输出返回或抛错 */
+function fakeExec(outcome: string | Error) {
+  const calls: { file: string; args: string[]; options: unknown }[] = []
+  const exec = ((
+    file: string,
+    args: string[],
+    options: { encoding: string; windowsHide: boolean }
+  ) => {
+    calls.push({ file, args, options })
+    if (outcome instanceof Error) throw outcome
+    return outcome
+  }) as unknown as typeof execFileSync
+  return { exec, calls }
+}
 
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
+const QUERY_OUTPUT = [
+  '',
+  'HKEY_CURRENT_USER\\Software\\Aurora',
+  '    DataRoot    REG_SZ    D:\\AuroraData',
+  ''
+].join('\r\n')
+
+describe('createRegistryOps（W1：reg.exe argv 数组，窗口隐藏）', () => {
+  it('query 以 argv 数组调用 reg query 并解析 REG_SZ 值（CRLF 输出）', () => {
+    const { exec, calls } = fakeExec(QUERY_OUTPUT)
+    const ops = createRegistryOps(exec)
+
+    expect(ops.query(REG_VALUE_DATA_ROOT)).toBe('D:\\AuroraData')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.file).toBe('reg')
+    expect(calls[0]?.args).toEqual(['query', REG_KEY, '/v', 'DataRoot'])
+    expect(calls[0]?.options).toEqual({ encoding: 'utf8', windowsHide: true })
+  })
+
+  it('query 容忍多余空白/制表符，值内空格原样保留', () => {
+    const { exec } = fakeExec('    DataRoot\t\tREG_SZ   E:\\Aurora Data\\root  \r\n')
+    const ops = createRegistryOps(exec)
+
+    expect(ops.query(REG_VALUE_DATA_ROOT)).toBe('E:\\Aurora Data\\root')
+  })
+
+  it('query 输出非法（缺值/非 REG_SZ/名字不匹配/空）→ null', () => {
+    for (const output of [
+      '',
+      '    DataRoot    REG_SZ    \r\n',
+      '    DataRoot    REG_DWORD    0x1\r\n',
+      '    CleanupOld    REG_SZ    C:\\old\r\n',
+      'garbage line only'
+    ]) {
+      const { exec } = fakeExec(output)
+      expect(createRegistryOps(exec).query(REG_VALUE_DATA_ROOT)).toBeNull()
+    }
+  })
+
+  it('query 执行失败（值缺失时 reg 退出非零）→ null', () => {
+    const { exec } = fakeExec(new Error('reg exited with 1'))
+    expect(createRegistryOps(exec).query(REG_VALUE_DATA_ROOT)).toBeNull()
+  })
+
+  it('set 以 argv 数组写 REG_SZ（/f 覆盖）', () => {
+    const { exec, calls } = fakeExec('')
+    createRegistryOps(exec).set(REG_VALUE_DATA_ROOT, 'E:\\Aurora Data')
+
+    expect(calls[0]?.file).toBe('reg')
+    expect(calls[0]?.args).toEqual([
+      'add',
+      REG_KEY,
+      '/v',
+      'DataRoot',
+      '/t',
+      'REG_SZ',
+      '/d',
+      'E:\\Aurora Data',
+      '/f'
+    ])
+    expect(calls[0]?.options).toEqual({ encoding: 'utf8', windowsHide: true })
+  })
+
+  it('set 执行失败仅告警不抛出（迁移主流程不因注册表权限崩溃）', () => {
+    const { exec } = fakeExec(new Error('access denied'))
+    expect(() => createRegistryOps(exec).set(REG_VALUE_CLEANUP_OLD, 'C:\\old')).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('remove 以 argv 数组删除值；失败静默 no-op', () => {
+    const ok = fakeExec('')
+    createRegistryOps(ok.exec).remove(REG_VALUE_CLEANUP_OLD)
+    expect(ok.calls[0]?.args).toEqual(['delete', REG_KEY, '/v', 'CleanupOld', '/f'])
+
+    const failing = fakeExec(new Error('missing'))
+    expect(() => createRegistryOps(failing.exec).remove(REG_VALUE_CLEANUP_OLD)).not.toThrow()
+    expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveUserDataOverride（W1：注册表 DataRoot → userData）', () => {
+  it('无注册表值 → null（回退默认 userData，不告警）', () => {
+    const { ops } = fakeOps()
+    expect(resolveUserDataOverride(join(root, 'default'), ops)).toBeNull()
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('默认根目录本身不存在时同样回退默认根（启动首跑不建目录）', () => {
-    const defaultRoot = join(root, 'missing', 'aurora')
-
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
-    expect(existsSync(defaultRoot)).toBe(false)
-    expect(warn).not.toHaveBeenCalled()
-  })
-
-  it('有效指针 {version:1,path} → 目标目录', async () => {
-    const defaultRoot = join(root, 'aurora')
-    const target = join(root, 'moved-root')
+  it('有效值（绝对路径 + 存在目录）→ 规范化路径', async () => {
+    const target = join(root, 'moved-user-data')
     await mkdir(target, { recursive: true })
-    await writePointer(defaultRoot, { version: 1, path: target })
+    const { ops } = fakeOps({ [REG_VALUE_DATA_ROOT]: `  ${target}  ` })
 
-    expect(resolveDataRoot(defaultRoot)).toBe(target)
+    expect(resolveUserDataOverride(join(root, 'default'), ops)).toBe(normalize(target))
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('指针 JSON 损坏 → 默认根 + console.warn', async () => {
-    const defaultRoot = join(root, 'aurora')
-    await mkdir(defaultRoot, { recursive: true })
-    await writeFile(join(defaultRoot, POINTER_FILE), '{"version":1,"path":', 'utf8')
-
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
-    expect(warn).toHaveBeenCalledTimes(1)
-  })
-
-  it('指针可解析但形状不合法（非对象 / 缺 path）→ 默认根 + warn', async () => {
-    const defaultRoot = join(root, 'aurora')
-    await writePointer(defaultRoot, ['not', 'a', 'pointer'])
-
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
+  it('目标缺失 / 是文件 → null + console.warn', async () => {
+    const missing = join(root, 'gone')
+    const { ops } = fakeOps({ [REG_VALUE_DATA_ROOT]: missing })
+    expect(resolveUserDataOverride(join(root, 'default'), ops)).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
 
-    await writePointer(defaultRoot, { version: 1 })
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
+    const file = join(root, 'plain.txt')
+    await writeFile(file, 'x')
+    const second = fakeOps({ [REG_VALUE_DATA_ROOT]: file })
+    expect(resolveUserDataOverride(join(root, 'default'), second.ops)).toBeNull()
     expect(warn).toHaveBeenCalledTimes(2)
   })
 
-  it('指针目标不存在 → 默认根 + console.warn，且指针文件原样保留（V2）', async () => {
-    const defaultRoot = join(root, 'aurora')
-    const missing = join(root, 'gone-root')
-    await writePointer(defaultRoot, { version: 1, path: missing })
-    const before = await readFile(join(defaultRoot, POINTER_FILE), 'utf8')
-
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
-    expect(warn).toHaveBeenCalledTimes(1)
-    expect(await readFile(join(defaultRoot, POINTER_FILE), 'utf8')).toBe(before)
-  })
-
-  it('指针目标存在但不是目录 → 默认根 + warn', async () => {
-    const defaultRoot = join(root, 'aurora')
-    const fileTarget = join(root, 'not-a-dir')
-    await writeFile(fileTarget, 'x')
-    await writePointer(defaultRoot, { version: 1, path: fileTarget })
-
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
+  it('相对路径 → null + console.warn（启动 CWD 会漂移，不能信任）', () => {
+    const { ops } = fakeOps({ [REG_VALUE_DATA_ROOT]: 'relative/user-data' })
+    expect(resolveUserDataOverride(join(root, 'default'), ops)).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it('指针版本不为 1 → 默认根 + warn（未知版本按损坏处理）', async () => {
-    const defaultRoot = join(root, 'aurora')
-    const target = join(root, 'moved-root')
-    await mkdir(target, { recursive: true })
-    await writePointer(defaultRoot, { version: 2, path: target })
-
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
-    expect(warn).toHaveBeenCalledTimes(1)
+  it('空值 → null（无告警，视为未设置）', () => {
+    const { ops } = fakeOps({ [REG_VALUE_DATA_ROOT]: '   ' })
+    expect(resolveUserDataOverride(join(root, 'default'), ops)).toBeNull()
+    expect(warn).not.toHaveBeenCalled()
   })
 
-  it('指针路径为相对路径 → 默认根 + warn（指针只接受绝对路径）', async () => {
-    const defaultRoot = join(root, 'aurora')
-    await writePointer(defaultRoot, { version: 1, path: 'relative/root' })
+  it('与默认 userData 相同（含尾分隔符差异）→ null，不做无意义 setPath', async () => {
+    const def = join(root, 'default-user-data')
+    await mkdir(def, { recursive: true })
+    const same = fakeOps({ [REG_VALUE_DATA_ROOT]: `${def}\\` })
+    expect(resolveUserDataOverride(def, same.ops)).toBeNull()
+    expect(warn).not.toHaveBeenCalled()
+  })
 
-    expect(resolveDataRoot(defaultRoot)).toBe(defaultRoot)
-    expect(warn).toHaveBeenCalledTimes(1)
+  it.skipIf(process.platform !== 'win32')('Windows 大小写差异同样视为默认值', async () => {
+    const def = join(root, 'Default-UserData')
+    await mkdir(def, { recursive: true })
+    const same = fakeOps({ [REG_VALUE_DATA_ROOT]: def.toUpperCase() })
+    expect(resolveUserDataOverride(def, same.ops)).toBeNull()
   })
 })
 
-describe('writeDataRootPointer（Plan 7 T1）', () => {
-  it('原子写入 {version:1,path}：目录自动创建、无 tmp 残留', async () => {
-    const defaultRoot = join(root, 'aurora')
-    const target = join(root, 'moved-root')
+describe('runPendingCleanup（W2：重启后异步清理旧 userData）', () => {
+  const current = 'E:/aurora/userData'
 
-    writeDataRootPointer(defaultRoot, target)
-
-    const raw = await readFile(join(defaultRoot, POINTER_FILE), 'utf8')
-    expect(JSON.parse(raw)).toEqual({ version: 1, path: target })
-    // tmp+rename：临时文件不留在磁盘上
-    expect((await readdir(defaultRoot)).sort()).toEqual([POINTER_FILE])
-  })
-
-  it('二次写入覆盖旧指针（迁移重跑/改目标）', async () => {
-    const defaultRoot = join(root, 'aurora')
-    const first = join(root, 'first-root')
-    const second = join(root, 'second-root')
-    await mkdir(first, { recursive: true })
-    await mkdir(second, { recursive: true })
-
-    writeDataRootPointer(defaultRoot, first)
-    expect(resolveDataRoot(defaultRoot)).toBe(first)
-
-    writeDataRootPointer(defaultRoot, second)
-    expect(resolveDataRoot(defaultRoot)).toBe(second)
-    expect((await readdir(defaultRoot)).sort()).toEqual([POINTER_FILE])
-  })
-})
-
-describe('deriveDataPaths（Plan 7 T1，boot 路径推导）', () => {
-  it('无指针 → 默认根及其子路径（cache 归属数据根，Ruling V1）', () => {
-    const userData = join(root, 'userData')
-    const defaultRoot = join(userData, 'aurora')
-
-    expect(deriveDataPaths(userData)).toEqual({
-      defaultRoot,
-      dataRoot: defaultRoot,
-      cacheDir: join(defaultRoot, 'cache'),
-      modelsDir: join(defaultRoot, 'models'),
-      exportsDir: join(defaultRoot, 'exports'),
-      libraryDir: join(defaultRoot, 'library')
+  it('CleanupOld 存在且可用 → cmd /c rmdir /s /q 旧目录，随后删除注册表记录', async () => {
+    const old = join(root, 'old-user-data')
+    await mkdir(old, { recursive: true })
+    const events: string[] = []
+    const { ops } = fakeOps({ [REG_VALUE_CLEANUP_OLD]: old })
+    const spawn = vi.fn(async (command: string, args: string[]) => {
+      events.push(`spawn:${command}:${args.join(' ')}`)
     })
+    const remove = ops.remove
+    ops.remove = (name) => {
+      events.push(`remove:${name}`)
+      remove(name)
+    }
+
+    await runPendingCleanup(ops, { currentUserData: current, spawn })
+
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith('cmd', ['/c', 'rmdir', '/s', '/q', normalize(old)])
+    expect(events).toEqual([
+      `spawn:cmd:/c rmdir /s /q ${normalize(old)}`,
+      'remove:CleanupOld'
+    ])
+    expect(info).toHaveBeenCalledTimes(1)
   })
 
-  it('有指针 → dataRoot/cache/models/exports/library 全部落在目标根下，defaultRoot 不变', async () => {
+  it('清理失败（rmdir 拒绝）→ 仍消费 CleanupOld 并告警（每次启动不重复尝试）', async () => {
+    const old = join(root, 'locked-user-data')
+    await mkdir(old, { recursive: true })
+    const { ops, calls } = fakeOps({ [REG_VALUE_CLEANUP_OLD]: old })
+    const spawn = vi.fn(async () => {
+      throw new Error('rmdir boom')
+    })
+
+    await runPendingCleanup(ops, { currentUserData: current, spawn })
+
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('skip（AURORA_USER_DATA 钩子）→ 完全不读注册表', async () => {
+    const { ops, calls } = fakeOps({ [REG_VALUE_CLEANUP_OLD]: join(root, 'old') })
+    const spawn = vi.fn(async () => undefined)
+
+    await runPendingCleanup(ops, { currentUserData: current, skip: true, spawn })
+
+    expect(calls).toEqual([])
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('无 CleanupOld 值 → 无操作', async () => {
+    const { ops, calls } = fakeOps()
+    const spawn = vi.fn(async () => undefined)
+
+    await runPendingCleanup(ops, { currentUserData: current, spawn })
+
+    expect(calls).toEqual([`query:${REG_VALUE_CLEANUP_OLD}`])
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('旧目录与当前 userData 相同（配置异常）→ 绝不删除，仅清记录', async () => {
+    const { ops, calls } = fakeOps({ [REG_VALUE_CLEANUP_OLD]: `${current}\\` })
+    const spawn = vi.fn(async () => undefined)
+
+    await runPendingCleanup(ops, { currentUserData: current, spawn })
+
+    expect(spawn).not.toHaveBeenCalled()
+    expect(calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+  })
+
+  it('非绝对路径 / 目录已不存在 → 不执行 rmdir，消费记录', async () => {
+    const relative = fakeOps({ [REG_VALUE_CLEANUP_OLD]: 'relative/old' })
+    const spawnA = vi.fn(async () => undefined)
+    await runPendingCleanup(relative.ops, { currentUserData: current, spawn: spawnA })
+    expect(spawnA).not.toHaveBeenCalled()
+    expect(relative.calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    const missing = fakeOps({ [REG_VALUE_CLEANUP_OLD]: join(root, 'already-gone') })
+    const spawnB = vi.fn(async () => undefined)
+    await runPendingCleanup(missing.ops, { currentUserData: current, spawn: spawnB })
+    expect(spawnB).not.toHaveBeenCalled()
+    expect(missing.calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+  })
+
+  it('空值 → 消费记录，不执行 rmdir', async () => {
+    const { ops, calls } = fakeOps({ [REG_VALUE_CLEANUP_OLD]: ' ' })
+    const spawn = vi.fn(async () => undefined)
+
+    await runPendingCleanup(ops, { currentUserData: current, spawn })
+
+    expect(spawn).not.toHaveBeenCalled()
+    expect(calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+  })
+})
+
+describe('deriveDataPaths（boot 路径推导，注册表重定位后无指针）', () => {
+  it('全部路径以 <userData>/aurora 为基（cache 归属数据根，Ruling V1）', () => {
     const userData = join(root, 'userData')
-    const defaultRoot = join(userData, 'aurora')
-    const target = join(root, 'moved-root')
-    await mkdir(target, { recursive: true })
-    await writePointer(defaultRoot, { version: 1, path: target })
+    const dataRoot = join(userData, 'aurora')
 
     expect(deriveDataPaths(userData)).toEqual({
-      defaultRoot,
-      dataRoot: target,
-      cacheDir: join(target, 'cache'),
-      modelsDir: join(target, 'models'),
-      exportsDir: join(target, 'exports'),
-      libraryDir: join(target, 'library')
+      defaultRoot: dataRoot,
+      dataRoot,
+      cacheDir: join(dataRoot, 'cache'),
+      modelsDir: join(dataRoot, 'models'),
+      exportsDir: join(dataRoot, 'exports'),
+      libraryDir: join(dataRoot, 'library')
     })
   })
 })

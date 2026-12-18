@@ -29,12 +29,12 @@ import {
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
 import type { CacheService } from './services/cache'
-import { writeDataRootPointer } from './services/data-root'
+import { createRegistryOps, REG_VALUE_CLEANUP_OLD, REG_VALUE_DATA_ROOT, type RegistryOps } from './services/data-root'
 import {
-  migrateDataRoot,
   migrateDirectory,
-  type DataRootMigrationInput,
-  type DataRootMigrationResult
+  migrateUserData,
+  type UserDataMigrationInput,
+  type UserDataMigrationResult
 } from './services/migrate'
 import { MODEL_CATALOG, type DownloadProgress } from './services/models'
 import type { PracticeService } from './services/practice'
@@ -80,14 +80,10 @@ export function bindSettings(
   })
 }
 
-/** dataRoot 迁移上下文（kind='dataRoot' 必需）：迁移源 / 指针位置 / 旧缓存目录 */
-export interface DataRootMigrateContext {
-  /** 当前解析出的数据根（= deriveDataPaths().dataRoot，迁移源） */
-  currentRoot: string
-  /** 默认根 <userData>/aurora（指针文件固定写在这里，Ruling V2） */
-  defaultRoot: string
-  /** 旧版本缓存 <userData>/cache（存在且目标 cache 为空时并入，Ruling V1） */
-  legacyCacheDir: string
+/** userData 迁移上下文（kind='userData' 必需）：当前实际使用的 userData 根（迁移源） */
+export interface UserDataMigrateContext {
+  /** 当前 userData 根（= app.getPath('userData')，注册表 override 已应用） */
+  currentUserData: string
 }
 
 export interface SettingsMigrateDeps {
@@ -96,55 +92,59 @@ export interface SettingsMigrateDeps {
   /** 原生目录选择框（生产 = electron dialog） */
   dialog: DialogLike
   /** 启动时解析出的「当前」目录（运行时服务实际使用的路径；仅 models/exports） */
-  currentDirs: Record<Exclude<StorageKind, 'dataRoot'>, string>
+  currentDirs: Record<Exclude<StorageKind, 'userData'>, string>
   /** 测试注入：递归复制实现（默认 services/migrate.migrateDirectory） */
   migrate?: (current: string, target: string) => Promise<number>
-  /** Plan 7 T2：整根迁移上下文（缺省时 kind='dataRoot' 拒绝） */
-  dataRoot?: DataRootMigrateContext
-  /** 测试注入：整根迁移实现（默认 services/migrate.migrateDataRoot） */
-  migrateDataRoot?: (input: DataRootMigrationInput) => Promise<DataRootMigrationResult>
-  /** 测试注入：指针写入（默认 services/data-root.writeDataRootPointer，复制成功后调用） */
-  writePointer?: (defaultRoot: string, target: string) => void
+  /** Plan 7 R（Ruling W2）：userData 整树迁移上下文（缺省时 kind='userData' 拒绝） */
+  userData?: UserDataMigrateContext
+  /** 注册表写入端口（默认 services/data-root.createRegistryOps；测试注入假实现） */
+  registry?: RegistryOps
+  /** 测试注入：整树迁移实现（默认 services/migrate.migrateUserData） */
+  migrateUserData?: (input: UserDataMigrationInput) => Promise<UserDataMigrationResult>
 }
 
 /**
- * settings:migrate（Plan 6 T6 / Ruling U2；Plan 7 T2 扩 kind='dataRoot'）：
- * kind 校验（models/exports/dataRoot）→ 目录对话框（取消返回 `{canceled:true}`）→
+ * settings:migrate（Plan 6 T6 / Ruling U2；Plan 7 R 以 kind='userData' 取代旧 dataRoot）：
+ * kind 校验（models/exports/userData）→ 目录对话框（取消返回 `{canceled:true}`）→
  * - models/exports：migrateDirectory 校验（目标必须不存在或为空；同路径/子路径/文件目标拒绝）
  *   并递归复制 → 复制成功后才 patch settings.storage.<kind>Dir；
- * - dataRoot：migrateDataRoot 整根复制 + 旧 <userData>/cache 并入 → **复制全部成功后才**
- *   writeDataRootPointer（顺序由测试锁定）→ 不 patch settings（数据根以指针为准）；
- * 均返回 `{needRestart:true,target}`；复制失败直接拒绝，运行时服务与指针/设置均保持原状。
- * 复制失败时 migrate 实现会尽力删除本次创建/验证为空的目标目录（T8 rider，可重试）；
- * 而复制成功后 patch settings / 写指针失败**不删除目标目录**——数据已完整复制，保留现场优先。
+ * - userData：migrateUserData 整树复制当前 userData（含 aurora/ 子目录、旧 cache、导出、
+ *   模型——不再有旧缓存并入特例，整树原样复制）+ 完整性抽查 → **全部成功后才写注册表**：
+ *   先 `DataRoot`（新位置）后 `CleanupOld`（旧 userData，下次启动 rmdir 清理）；
+ *   不 patch settings（位置以注册表为准）；
+ * 均返回 `{needRestart:true,target}`；复制/抽查失败直接拒绝，运行态与注册表均保持原状。
+ * 复制失败时 migrate 实现会尽力删除本次创建/验证为空的目标目录（可重试）；
+ * 复制成功后写 settings/注册表失败**不删除目标目录**——数据已完整复制，保留现场优先。
  */
 export function bindSettingsMigrate(ipc: IpcHandleLike, deps: SettingsMigrateDeps): void {
   const migrate = deps.migrate ?? migrateDirectory
-  const runDataRootMigration = deps.migrateDataRoot ?? migrateDataRoot
-  const writePointer = deps.writePointer ?? writeDataRootPointer
+  const runUserDataMigration = deps.migrateUserData ?? migrateUserData
   ipc.handle(IPC.settingsMigrate, async (_event, payload): Promise<MigrateResult> => {
     const kind = ((payload ?? {}) as { kind?: unknown }).kind
-    if (kind !== 'models' && kind !== 'exports' && kind !== 'dataRoot') {
+    if (kind !== 'models' && kind !== 'exports' && kind !== 'userData') {
       throw new Error('invalid storage kind')
     }
-    // dataRoot 依赖在弹对话框前校验：配置缺失直接拒绝，不打扰用户
-    const dataRootContext = kind === 'dataRoot' ? deps.dataRoot : undefined
-    if (kind === 'dataRoot' && !dataRootContext) throw new Error('data root migration unavailable')
+    // userData 依赖在弹对话框前校验：配置缺失直接拒绝，不打扰用户
+    const userDataContext = kind === 'userData' ? deps.userData : undefined
+    if (kind === 'userData' && !userDataContext) throw new Error('user data migration unavailable')
     const result = await deps.dialog.showOpenDialog({ properties: ['openDirectory'] })
     if (result.canceled || result.filePaths.length === 0) return { canceled: true }
     const target = result.filePaths[0]
     if (typeof target !== 'string' || target.length === 0) return { canceled: true }
-    if (kind === 'dataRoot' && dataRootContext) {
-      const { filesCopied } = await runDataRootMigration({
-        currentRoot: dataRootContext.currentRoot,
-        legacyCacheDir: dataRootContext.legacyCacheDir,
+    if (kind === 'userData' && userDataContext) {
+      const { filesCopied } = await runUserDataMigration({
+        currentUserData: userDataContext.currentUserData,
         target
       })
-      // 顺序：整根复制（含旧缓存并入）全部成功后才写指针；指针失败不回滚目标
-      writePointer(dataRootContext.defaultRoot, target)
+      // 顺序（Ruling W2，测试锁定）：整树复制 + 抽查全部成功后才写注册表；
+      // DataRoot 先指新根，CleanupOld 记为旧 userData（下次启动清理）。注册表写失败
+      // 仅告警（ops 内置 no-op），已复制的数据保留现场。
+      const ops = deps.registry ?? createRegistryOps()
+      ops.set(REG_VALUE_DATA_ROOT, target)
+      ops.set(REG_VALUE_CLEANUP_OLD, userDataContext.currentUserData)
       return { canceled: false, needRestart: true, target, copiedFiles: filesCopied }
     }
-    const dirKind = kind as Exclude<StorageKind, 'dataRoot'>
+    const dirKind = kind as Exclude<StorageKind, 'userData'>
     const copiedFiles = await migrate(deps.currentDirs[dirKind], target)
     await deps.settings.patch(
       kind === 'models'

@@ -1,4 +1,5 @@
 import type { Stats } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { cp, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -103,18 +104,16 @@ export async function migrateDirectory(
   return copiedFiles
 }
 
-/** dataRoot 整根迁移入参（Plan 7 T2） */
-export interface DataRootMigrationInput {
-  /** 当前解析出的数据根（迁移源；复制而非移动） */
-  currentRoot: string
-  /** 旧版本缓存 <userData>/cache（目标 cache 缺失/为空时并入；不存在则跳过） */
-  legacyCacheDir: string
-  /** 迁移目标（必须不存在或为空；不得与当前根/旧缓存目录重叠） */
+/** userData 整树迁移入参（Plan 7 R / Ruling W2） */
+export interface UserDataMigrationInput {
+  /** 当前实际使用的 userData 根（迁移源；复制而非移动） */
+  currentUserData: string
+  /** 迁移目标（必须不存在或为空；不得与当前 userData 相等或互相包含） */
   target: string
 }
 
-/** 整根迁移结果：filesCopied = 数据根内文件数 + 并入旧缓存的文件数 */
-export interface DataRootMigrationResult {
+/** 整树迁移结果：filesCopied = userData 树内（含 aurora/ 子目录）的文件数 */
+export interface UserDataMigrationResult {
   filesCopied: number
 }
 
@@ -124,59 +123,40 @@ function isInside(parent: string, child: string): boolean {
 }
 
 /**
- * 旧缓存并入（Ruling V1）：仅当旧目录存在且目标 cache 缺失或为空时复制；
- * 复制过来的根 cache 非空即视为权威内容（跳过旧缓存）。返回并入的文件数。
+ * 复制后完整性抽查：目标根至少出现 settings.json 或 aurora/ 子目录
+ * （数据树标志物；两者皆无说明 fs.cp 实际没有产出数据，不能写注册表）。
  */
-async function mergeLegacyCache(
-  legacyCacheDir: string,
-  cacheTarget: string,
-  io: MigrateIo
-): Promise<number> {
-  const legacyInfo = await statOrNull(legacyCacheDir)
-  if (!legacyInfo || !legacyInfo.isDirectory()) return 0
-  const cacheInfo = await statOrNull(cacheTarget)
-  if (cacheInfo) {
-    if (!cacheInfo.isDirectory()) return 0
-    if ((await readdir(cacheTarget)).length > 0) return 0
-  }
-  const files = await countFiles(legacyCacheDir)
-  await (io.cp ?? cp)(legacyCacheDir, cacheTarget, { recursive: true })
-  return files
+function hasUserDataMarkers(dir: string): boolean {
+  return existsSync(join(dir, 'settings.json')) || existsSync(join(dir, 'aurora'))
 }
 
 /**
- * 数据根整根迁移（Plan 7 T2 / Rulings V1+V2）：复制整个数据根到空目标，并把旧
- * `<userData>/cache` 并入 target/cache（目标 cache 缺失/为空时）；指针写入由调用方
- * 在成功后执行（顺序：copy → 指针，见 settings:migrate）。
- * - 守卫：目标与当前根相同 / 目标在当前根内 / 当前根在目标内 / 目标与旧缓存重叠
- *   （相等/内部/包含）一律拒绝——双向嵌套都会让 fs.cp 递归自复制。
- * - 复制失败（主复制或旧缓存并入）时尽力删除本次创建/验证为空的目标，保证可重试；
- *   源与旧缓存始终原样保留（复制而非移动，旧目录由用户确认后手动清理）。
- * - 源缺失时创建空目标并仅并入旧缓存（首启前迁移是合法场景）。
+ * 用户数据整树迁移（Plan 7 R / Rulings W1+W2）：
+ * 把当前 userData 树（设置/模型/记录库/导出/缓存/practice——含 aurora/ 子目录与旧
+ * `<userData>/cache`）原样复制到空目标。**不再有旧缓存并入特例**：缓存本就位于
+ * userData 树内，整树复制天然涵盖。
+ * 注册表写入由调用方在成功后执行（顺序：copy → 抽查 → DataRoot → CleanupOld）。
+ * - 守卫：目标与当前 userData 相同（含尾分隔符/大小写差异）、目标在当前树内、
+ *   当前树在目标内一律拒绝——双向嵌套都会让 fs.cp 递归自复制。
+ * - 复制或抽查失败时尽力删除本次创建/验证为空的目标，保证可重试；源始终原样保留
+ *   （复制而非移动；旧目录由下次启动的 CleanupOld 清理）。
  */
-export async function migrateDataRoot(
-  input: DataRootMigrationInput,
+export async function migrateUserData(
+  input: UserDataMigrationInput,
   io: MigrateIo = {}
-): Promise<DataRootMigrationResult> {
-  const { currentRoot, legacyCacheDir, target } = input
-  if (comparable(currentRoot) === comparable(target)) {
+): Promise<UserDataMigrationResult> {
+  const { currentUserData, target } = input
+  if (comparable(currentUserData) === comparable(target)) {
     throw new Error('target directory must differ from current directory')
   }
-  if (isInside(currentRoot, target)) {
+  if (isInside(currentUserData, target)) {
     throw new Error('target directory cannot be inside current directory')
   }
-  if (isInside(target, currentRoot)) {
+  if (isInside(target, currentUserData)) {
     throw new Error('target directory cannot contain current directory')
   }
-  if (comparable(legacyCacheDir) === comparable(target) || isInside(legacyCacheDir, target)) {
-    throw new Error('target directory cannot be inside legacy cache directory')
-  }
-  if (isInside(target, legacyCacheDir)) {
-    throw new Error('target directory cannot contain legacy cache directory')
-  }
 
-  const currentAbs = resolve(currentRoot)
-  const legacyAbs = resolve(legacyCacheDir)
+  const currentAbs = resolve(currentUserData)
   const targetAbs = resolve(target)
 
   const targetInfo = await statOrNull(targetAbs)
@@ -188,18 +168,17 @@ export async function migrateDataRoot(
   }
 
   const sourceInfo = await statOrNull(currentAbs)
-  if (sourceInfo && !sourceInfo.isDirectory()) {
-    throw new Error('current path must be a directory')
-  }
+  if (!sourceInfo) throw new Error('current user data directory is missing')
+  if (!sourceInfo.isDirectory()) throw new Error('current path must be a directory')
 
-  let copiedFiles = 0
+  const copiedFiles = await countFiles(currentAbs)
   try {
     await mkdir(targetAbs, { recursive: true })
-    if (sourceInfo) {
-      copiedFiles = await countFiles(currentAbs)
-      await (io.cp ?? cp)(currentAbs, targetAbs, { recursive: true })
+    await (io.cp ?? cp)(currentAbs, targetAbs, { recursive: true })
+    // 注册表绝不能指向一份没有数据落盘的目录：复制「成功」但抽查失败同样按失败处理
+    if (!hasUserDataMarkers(targetAbs)) {
+      throw new Error('user data copy verification failed (no settings.json or aurora/ in target)')
     }
-    copiedFiles += await mergeLegacyCache(legacyAbs, join(targetAbs, 'cache'), io)
   } catch (err) {
     // 目标必为本次创建或已验证为空：整次迁移失败删除半成品，保证同一路径可重试；
     // 清理失败不掩盖原始错误（尽力而为）

@@ -28,7 +28,13 @@ import {
 } from './ipc'
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createCacheService } from './services/cache'
-import { deriveDataPaths } from './services/data-root'
+import {
+  createRegistryOps,
+  deriveDataPaths,
+  resolveUserDataOverride,
+  runPendingCleanup,
+  type RegistryOps
+} from './services/data-root'
 import { createLibraryService } from './services/library'
 import { createMediaService } from './services/media'
 import { resolveStorageDirs } from './services/migrate'
@@ -64,6 +70,21 @@ protocol.registerSchemesAsPrivileged([
 // Packaged builds deliberately ignore the variable so a stray env cannot redirect user data.
 if (!app.isPackaged && process.env['AURORA_USER_DATA']) {
   app.setPath('userData', process.env['AURORA_USER_DATA'])
+}
+
+/**
+ * Plan 7 R（Ruling W1）：用户数据位置记录在 HKCU\Software\Aurora\DataRoot，必须在
+ * app ready 之前应用（Chromium 在 ready 时按 userData 建 profile）。AURORA_USER_DATA
+ * （dev/e2e）优先且完全跳过注册表：测试运行绝不读写真实 HKCU。
+ */
+let registryOps: RegistryOps | null = null
+if (!process.env['AURORA_USER_DATA']) {
+  registryOps = createRegistryOps()
+  const override = resolveUserDataOverride(app.getPath('userData'), registryOps)
+  if (override !== null) {
+    app.setPath('userData', override)
+    console.info(`[aurora] user data root from registry: ${override}`)
+  }
 }
 
 const isDev = !!process.env['ELECTRON_RENDERER_URL']
@@ -109,12 +130,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.whenReady().then(async () => {
-    // Plan 7 T1（Rulings V1+V2）：数据根经 <userData>/aurora/data-root.json 指针解析，
-    // 一切持久化路径（settings/模型/导出/记录库/practice/缓存）以 dataRoot 为基；
-    // AURORA_USER_DATA（dev/e2e）只重定向 userData，默认根随之派生，钩子语义不变。
-    // 指针损坏或目标缺失时 deriveDataPaths 回退默认根并 console.warn。
+    // Plan 7 R（Ruling W1+W2）：userData 已由模块顶部按注册表 DataRoot 重定位（或由
+    // AURORA_USER_DATA 钩子接管）；此后一切持久化路径以 <userData>/aurora 为基，
+    // 迁移即整体更换 userData，默认目录不再残留任何数据文件。
     const {
-      defaultRoot,
       dataRoot,
       cacheDir,
       modelsDir: defaultModelsDir,
@@ -143,14 +162,11 @@ if (!app.requestSingleInstanceLock()) {
       settings,
       dialog,
       currentDirs: { models: modelsDir, exports: exportsDir },
-      // Plan 7 T2（Ruling V1/V2）：kind='dataRoot' 整根迁移——源为当前数据根，
-      // 指针固定在默认根 <userData>/aurora/data-root.json，旧缓存取原 <userData>/cache；
-      // 复制（含旧缓存并入）全部成功后才写指针，重启后 deriveDataPaths 解析到新根。
-      dataRoot: {
-        currentRoot: dataRoot,
-        defaultRoot,
-        legacyCacheDir: join(app.getPath('userData'), 'cache')
-      }
+      // Plan 7 R（Ruling W2）：kind='userData' 整树迁移——复制当前 userData → 写注册表
+      // DataRoot/CleanupOld；注册表在 AURORA_USER_DATA（dev/e2e）下全程停用，
+      // 此时迁移入口不可用（测试绝不触碰真实 HKCU）。
+      userData: registryOps ? { currentUserData: app.getPath('userData') } : undefined,
+      registry: registryOps ?? undefined
     })
     const practice = createPracticeService(dataRoot)
     bindPractice(ipcMain, practice)
@@ -304,6 +320,16 @@ if (!app.requestSingleInstanceLock()) {
       })
     }
     const win = createWindow()
+    // Plan 7 R（Ruling W2）：迁移后的首次启动在新 userData 运行，此时异步清理旧目录
+    // （重启前旧 profile 的锁文件已释放）。AURORA_USER_DATA 场景 registryOps 为 null，
+    // 整段逻辑跳过；清理失败只告警，不阻塞启动。
+    if (registryOps) {
+      void runPendingCleanup(registryOps, { currentUserData: app.getPath('userData') }).catch(
+        (err: unknown) => {
+          console.warn(`[aurora] pending user data cleanup error: ${String(err)}`)
+        }
+      )
+    }
     // Dev/e2e only: open a media file passed via env once the renderer is ready.
     const openFile = process.env['AURORA_OPEN_FILE']
     if (!app.isPackaged && openFile && existsSync(openFile)) {

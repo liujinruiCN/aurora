@@ -282,10 +282,10 @@ const enUS = {
       migrate: 'Migrate',
       migrateConfirm: 'Existing files will be copied to the new folder and take effect after a restart',
       migrateDataConfirm:
-        'All data (settings, models, records, exports, cache) will be copied to the new location and take effect after a restart. Stop recognition and playback first. The old folder will not be deleted — remove it manually once verified.',
+        'All data (settings, models, records, exports, cache) will be migrated to the new location, and the old one will be cleaned up automatically; only a location record stays in the registry. A restart is required — stop recognition and playback first.',
       migrateConfirmAction: 'Start migration',
       migrated: 'Migrated: {{path}} — restart to apply',
-      migratedData: 'All data migrated: {{path}} — restart to apply',
+      migratedData: 'Migrated to {{path}} — restart to apply; the old data will be cleaned up.',
       migrateFailed: 'Migration failed: {{error}}',
       restartHint: 'Restart to apply',
       cacheLabel: 'Cache',
