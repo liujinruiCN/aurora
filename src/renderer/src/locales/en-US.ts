@@ -267,6 +267,12 @@ const enUS = {
       userDataDir: 'User data directory',
       openDir: 'Open folder',
       openDirFailed: 'Could not open the folder: {{error}}',
+      migrate: 'Migrate',
+      migrateConfirm: 'Existing files will be copied to the new folder and take effect after a restart',
+      migrateConfirmAction: 'Start migration',
+      migrated: 'Migrated: {{path}} — restart to apply',
+      migrateFailed: 'Migration failed: {{error}}',
+      restartHint: 'Restart to apply',
       models: 'Models',
       modelsHint:
         'Local models for speech recognition and TTS synthesis — download them or import an existing file.',

@@ -21,7 +21,8 @@ ipcRenderer.on(IPC.appOpenFile, (_event, path: string) => {
 const api: AuroraApi = {
   settings: {
     get: () => ipcRenderer.invoke(IPC.settingsGet),
-    patch: (partial) => ipcRenderer.invoke(IPC.settingsPatch, partial)
+    patch: (partial) => ipcRenderer.invoke(IPC.settingsPatch, partial),
+    migrate: (kind) => ipcRenderer.invoke(IPC.settingsMigrate, { kind })
   },
   app: {
     info: () => ipcRenderer.invoke(IPC.appInfo),

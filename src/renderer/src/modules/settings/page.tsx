@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { AppPaths } from '@shared/ipc'
+import type { AppPaths, StorageKind } from '@shared/ipc'
 import type { Language, ThemePref } from '@shared/settings'
 import { ModelManager } from '../../components/model-manager'
 import { Button } from '../../components/ui/button'
@@ -30,12 +30,15 @@ interface PathRow {
   path: string | undefined
   testId: string
   openTestId: string
+  /** 可迁移行（模型/导出目录）：设置页提供「迁移」两步确认 */
+  migrateKind?: StorageKind
 }
 
 /**
  * 设置页（Plan 4 T7，替换占位页）三卡：
  * - 外观：主题三选 + 语言下拉，复用全局 useAppStore（与顶栏一致，持久化）；
  * - 存储：`app:paths` 展示模型/导出/用户数据目录，「打开目录」走主进程白名单 openDir；
+ *   模型/导出行另有「迁移」（Plan 6 T6）：两步确认后由主进程复制目录并写 settings，重启生效；
  * - 模型管理：ModelManager（下载进度事件、导入、删除）。
  */
 export default function SettingsPage(): React.JSX.Element {
@@ -44,6 +47,10 @@ export default function SettingsPage(): React.JSX.Element {
   const setTheme = useAppStore((state) => state.setTheme)
   const setLanguage = useAppStore((state) => state.setLanguage)
   const [paths, setPaths] = useState<AppPaths | null>(null)
+  /** 待确认的迁移行（第一步） */
+  const [confirming, setConfirming] = useState<StorageKind | null>(null)
+  /** 迁移请求在途（第二步已发出，防重复点击） */
+  const [migrating, setMigrating] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -70,20 +77,41 @@ export default function SettingsPage(): React.JSX.Element {
     })
   }
 
+  /**
+   * 第二步：主进程弹目录框 → 递归复制到空目标 → 写 settings。
+   * 取消（对话框/参数）静默收起；成功 toast 目标路径并提示重启（运行时服务仍用旧目录）。
+   */
+  const migrateDir = async (kind: StorageKind): Promise<void> => {
+    setMigrating(true)
+    try {
+      const result = await window.aurora.settings.migrate(kind)
+      if (!result.canceled) {
+        useToastStore.getState().show(t('settings.migrated', { path: result.target }))
+      }
+    } catch (err) {
+      useToastStore.getState().show(t('settings.migrateFailed', { error: errorMessage(err) }))
+    } finally {
+      setMigrating(false)
+      setConfirming(null)
+    }
+  }
+
   const pathRows: PathRow[] = [
     {
       key: 'models',
       labelKey: 'settings.modelsDir',
       path: paths?.modelsDir,
       testId: 'settings-models-dir',
-      openTestId: 'settings-open-models-dir'
+      openTestId: 'settings-open-models-dir',
+      migrateKind: 'models'
     },
     {
       key: 'exports',
       labelKey: 'settings.exportsDir',
       path: paths?.exportsDir,
       testId: 'settings-exports-dir',
-      openTestId: 'settings-open-exports-dir'
+      openTestId: 'settings-open-exports-dir',
+      migrateKind: 'exports'
     },
     {
       key: 'userData',
@@ -150,23 +178,64 @@ export default function SettingsPage(): React.JSX.Element {
         <h3 className="text-sm font-semibold text-primary">{t('settings.storage')}</h3>
         <ul className="mt-3 flex flex-col gap-2">
           {pathRows.map((row) => (
-            <li key={row.key} className="flex items-center gap-3">
-              <span className="w-24 shrink-0 text-xs text-secondary">{t(row.labelKey)}</span>
-              <code
-                data-testid={row.testId}
-                className="min-w-0 flex-1 truncate rounded-[8px] border border-line bg-surface-2 px-2 py-1 text-[11px] text-primary"
-                title={row.path}
-              >
-                {row.path ?? '—'}
-              </code>
-              <Button
-                data-testid={row.openTestId}
-                size="sm"
-                disabled={row.path === undefined}
-                onClick={() => openDir(row.path)}
-              >
-                {t('settings.openDir')}
-              </Button>
+            <li key={row.key} className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-3">
+                <span className="w-24 shrink-0 text-xs text-secondary">{t(row.labelKey)}</span>
+                <code
+                  data-testid={row.testId}
+                  className="min-w-0 flex-1 truncate rounded-[8px] border border-line bg-surface-2 px-2 py-1 text-[11px] text-primary"
+                  title={row.path}
+                >
+                  {row.path ?? '—'}
+                </code>
+                <Button
+                  data-testid={row.openTestId}
+                  size="sm"
+                  disabled={row.path === undefined}
+                  onClick={() => openDir(row.path)}
+                >
+                  {t('settings.openDir')}
+                </Button>
+                {row.migrateKind !== undefined && row.migrateKind !== confirming && (
+                  <Button
+                    data-testid={`migrate-${row.migrateKind}`}
+                    size="sm"
+                    variant="ghost"
+                    title={t('settings.restartHint')}
+                    disabled={migrating}
+                    onClick={() => setConfirming(row.migrateKind ?? null)}
+                  >
+                    {t('settings.migrate')}
+                  </Button>
+                )}
+              </div>
+              {row.migrateKind !== undefined && row.migrateKind === confirming && (
+                <div
+                  data-testid={`migrate-confirm-row-${row.migrateKind}`}
+                  className="flex items-center gap-2 rounded-[8px] border border-line bg-surface-2 px-2 py-1.5"
+                >
+                  <span className="min-w-0 flex-1 text-[11px] text-secondary">
+                    {t('settings.migrateConfirm')}
+                  </span>
+                  <Button
+                    data-testid={`migrate-apply-${row.migrateKind}`}
+                    variant="primary"
+                    size="sm"
+                    disabled={migrating}
+                    onClick={() => void migrateDir(row.migrateKind as StorageKind)}
+                  >
+                    {t('settings.migrateConfirmAction')}
+                  </Button>
+                  <Button
+                    data-testid={`migrate-cancel-${row.migrateKind}`}
+                    size="sm"
+                    disabled={migrating}
+                    onClick={() => setConfirming(null)}
+                  >
+                    {t('settings.cancelRemove')}
+                  </Button>
+                </div>
+              )}
             </li>
           ))}
         </ul>

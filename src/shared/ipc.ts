@@ -17,6 +17,8 @@ import type {
 export const IPC = {
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
+  /** 存储目录迁移（Plan 6 T6）：dialog 选目标 → 递归复制 → 写 settings → needRestart */
+  settingsMigrate: 'settings:migrate',
   appInfo: 'app:info',
   appOpenFile: 'app:openFile',
   mediaProbe: 'media:probe',
@@ -85,6 +87,18 @@ export interface AppPaths {
   userDataDir: string
 }
 
+/** 可迁移的存储目录种类（设置页「迁移」按钮） */
+export type StorageKind = 'models' | 'exports'
+
+/**
+ * settings:migrate 结果：
+ * - 用户在目录对话框中取消 → `{canceled:true}`（不复制、不写 settings）；
+ * - 复制完成且 settings 已写入 → `{needRestart:true,target}`（运行时服务仍指向旧目录）。
+ */
+export type MigrateResult =
+  | { canceled: true }
+  | { canceled: false; needRestart: true; target: string; copiedFiles: number }
+
 export interface SaveDialogPayload {
   /** 建议文件名（含扩展名，作为对话框 defaultPath） */
   defaultName: string
@@ -103,6 +117,11 @@ export interface AuroraApi {
   settings: {
     get(): Promise<AppSettings>
     patch(partial: DeepPartial<AppSettings>): Promise<AppSettings>
+    /**
+     * 迁移模型/导出目录（Plan 6 T6）：原生目录框选目标（必须不存在或为空，
+     * 同路径/非空目标拒绝）→ 递归复制 → 写 settings → 提示重启生效。
+     */
+    migrate(kind: StorageKind): Promise<MigrateResult>
   }
   app: {
     info(): Promise<AppInfo>

@@ -9,6 +9,7 @@ import {
   bindRecognition,
   bindRecognitionReveal,
   bindSettings,
+  bindSettingsMigrate,
   bindToolbox,
   bindTts,
   bindWeek,
@@ -21,6 +22,7 @@ import type { ToolboxService } from '../src/main/services/toolbox'
 import type { TtsService } from '../src/main/services/tts'
 import type { DownloadProgress } from '../src/main/services/models'
 import { IPC, type AppPaths } from '../src/shared/ipc'
+import type { AppSettings, DeepPartial } from '../src/shared/settings'
 import type { ModelId, ModelStatus } from '../src/shared/models'
 import type { RecognitionOptions } from '../src/shared/recognition'
 import type { MediaInfo, PcmResult, PeaksResult } from '../src/shared/media'
@@ -56,6 +58,126 @@ describe('bindSettings', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('bindSettingsMigrate（Plan 6 T6 存储目录迁移）', () => {
+  const currentDirs = {
+    models: 'D:/aurora/models',
+    exports: 'D:/aurora/exports'
+  } as const
+
+  /** dialog 桩：取消返回空，选中返回目标路径 */
+  function fakeMigrateDialog(target: string | null) {
+    return {
+      showOpenDialog: vi.fn(async () =>
+        target === null
+          ? { canceled: true, filePaths: [] as string[] }
+          : { canceled: false, filePaths: [target] }
+      )
+    }
+  }
+
+  /** settings 桩：仅关心 patch；复制必须先于 patch（copy completes BEFORE settings write） */
+  function fakeMigrateSettings(order: string[]) {
+    return {
+      patch: vi.fn(async (partial: DeepPartial<AppSettings>): Promise<AppSettings> => {
+        order.push('patch')
+        return partial as AppSettings
+      })
+    }
+  }
+
+  it('kind 非法时拒绝且不打开对话框', async () => {
+    const ipc = fakeIpc()
+    const dialog = fakeMigrateDialog('D:/next')
+    const settings = fakeMigrateSettings([])
+    const migrate = vi.fn(async () => 1)
+    bindSettingsMigrate(ipc, { settings, dialog, currentDirs, migrate })
+
+    for (const payload of [{ kind: 'cache' }, { kind: 42 }, {}, null]) {
+      await expect(ipc.invoke(IPC.settingsMigrate, payload)).rejects.toThrow('invalid storage kind')
+    }
+    expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+    expect(migrate).not.toHaveBeenCalled()
+    expect(settings.patch).not.toHaveBeenCalled()
+  })
+
+  it('取消对话框返回 {canceled:true}，不复制也不写 settings', async () => {
+    const ipc = fakeIpc()
+    const dialog = fakeMigrateDialog(null)
+    const settings = fakeMigrateSettings([])
+    const migrate = vi.fn(async () => 1)
+    bindSettingsMigrate(ipc, { settings, dialog, currentDirs, migrate })
+
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'models' })).resolves.toEqual({
+      canceled: true
+    })
+    expect(migrate).not.toHaveBeenCalled()
+    expect(settings.patch).not.toHaveBeenCalled()
+  })
+
+  it('models 迁移：复制完成后才 patch storage.modelsDir，返回 needRestart/target', async () => {
+    const ipc = fakeIpc()
+    const order: string[] = []
+    const target = 'E:/aurora/models'
+    const dialog = fakeMigrateDialog(target)
+    const settings = fakeMigrateSettings(order)
+    const migrate = vi.fn(async (current: string, to: string) => {
+      order.push('copy')
+      expect(current).toBe(currentDirs.models)
+      expect(to).toBe(target)
+      return 3
+    })
+    bindSettingsMigrate(ipc, { settings, dialog, currentDirs, migrate })
+
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'models' })).resolves.toEqual({
+      canceled: false,
+      needRestart: true,
+      target,
+      copiedFiles: 3
+    })
+    expect(order).toEqual(['copy', 'patch'])
+    expect(settings.patch).toHaveBeenCalledWith({ storage: { modelsDir: target } })
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory'] })
+  })
+
+  it('exports 迁移写入 storage.exportsDir', async () => {
+    const ipc = fakeIpc()
+    const order: string[] = []
+    const target = 'E:/aurora/exports'
+    const dialog = fakeMigrateDialog(target)
+    const settings = fakeMigrateSettings(order)
+    const migrate = vi.fn(async (current: string) => {
+      order.push('copy')
+      expect(current).toBe(currentDirs.exports)
+      return 0
+    })
+    bindSettingsMigrate(ipc, { settings, dialog, currentDirs, migrate })
+
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'exports' })).resolves.toEqual({
+      canceled: false,
+      needRestart: true,
+      target,
+      copiedFiles: 0
+    })
+    expect(order).toEqual(['copy', 'patch'])
+    expect(settings.patch).toHaveBeenCalledWith({ storage: { exportsDir: target } })
+  })
+
+  it('复制失败时拒绝且不写 settings（settings 只在 copy 成功后落盘）', async () => {
+    const ipc = fakeIpc()
+    const dialog = fakeMigrateDialog('E:/aurora/models')
+    const settings = fakeMigrateSettings([])
+    const migrate = vi.fn(async () => {
+      throw new Error('target directory must be empty')
+    })
+    bindSettingsMigrate(ipc, { settings, dialog, currentDirs, migrate })
+
+    await expect(ipc.invoke(IPC.settingsMigrate, { kind: 'models' })).rejects.toThrow(
+      'target directory must be empty'
+    )
+    expect(settings.patch).not.toHaveBeenCalled()
   })
 })
 

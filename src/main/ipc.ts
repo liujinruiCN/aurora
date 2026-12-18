@@ -7,7 +7,7 @@ import type {
   SaveDialogOptions,
   SaveDialogReturnValue
 } from 'electron'
-import type { AppPaths, AppInfo } from '@shared/ipc'
+import type { AppPaths, AppInfo, MigrateResult, StorageKind } from '@shared/ipc'
 import { IPC } from '@shared/ipc'
 import type { PracticeReportInput } from '@shared/practice'
 import type { ModelId, ModelProgressEvent, ModelStatus } from '@shared/models'
@@ -28,6 +28,7 @@ import {
 } from '@shared/toolbox'
 import type { LibraryService } from './services/library'
 import type { MediaService } from './services/media'
+import { migrateDirectory } from './services/migrate'
 import { MODEL_CATALOG, type DownloadProgress } from './services/models'
 import type { PracticeService } from './services/practice'
 import type { RecognitionService } from './services/recognition'
@@ -49,6 +50,43 @@ export interface DialogLike {
 export function bindSettings(ipc: IpcHandleLike, svc: SettingsService): void {
   ipc.handle(IPC.settingsGet, () => svc.get())
   ipc.handle(IPC.settingsPatch, (_event, partial) => svc.patch(partial as never))
+}
+
+export interface SettingsMigrateDeps {
+  /** 迁移成功后写 settings（copy completes BEFORE settings write） */
+  settings: Pick<SettingsService, 'patch'>
+  /** 原生目录选择框（生产 = electron dialog） */
+  dialog: DialogLike
+  /** 启动时解析出的「当前」目录（运行时服务实际使用的路径） */
+  currentDirs: Record<StorageKind, string>
+  /** 测试注入：递归复制实现（默认 services/migrate.migrateDirectory） */
+  migrate?: (current: string, target: string) => Promise<number>
+}
+
+/**
+ * settings:migrate（Plan 6 T6 / Ruling U2）：
+ * kind 校验（models/exports）→ 目录对话框（取消返回 `{canceled:true}`）→
+ * migrateDirectory 校验（目标必须不存在或为空；同路径/子路径/文件目标拒绝）并递归复制 →
+ * 复制成功后才 patch settings.storage.<kind>Dir，返回 `{needRestart:true,target}`；
+ * 复制失败直接拒绝，settings 保持指向旧目录（运行时服务不受影响）。
+ */
+export function bindSettingsMigrate(ipc: IpcHandleLike, deps: SettingsMigrateDeps): void {
+  const migrate = deps.migrate ?? migrateDirectory
+  ipc.handle(IPC.settingsMigrate, async (_event, payload): Promise<MigrateResult> => {
+    const kind = ((payload ?? {}) as { kind?: unknown }).kind
+    if (kind !== 'models' && kind !== 'exports') throw new Error('invalid storage kind')
+    const result = await deps.dialog.showOpenDialog({ properties: ['openDirectory'] })
+    if (result.canceled || result.filePaths.length === 0) return { canceled: true }
+    const target = result.filePaths[0]
+    if (typeof target !== 'string' || target.length === 0) return { canceled: true }
+    const copiedFiles = await migrate(deps.currentDirs[kind], target)
+    await deps.settings.patch(
+      kind === 'models'
+        ? { storage: { modelsDir: target } }
+        : { storage: { exportsDir: target } }
+    )
+    return { canceled: false, needRestart: true, target, copiedFiles }
+  })
 }
 
 export function bindApp(ipc: IpcHandleLike, info: AppInfo): void {

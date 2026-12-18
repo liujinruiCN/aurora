@@ -18,6 +18,7 @@ import {
   bindRecognition,
   bindRecognitionReveal,
   bindSettings,
+  bindSettingsMigrate,
   bindStats,
   bindToolbox,
   bindTts,
@@ -27,6 +28,7 @@ import {
 import { resolveBinsDir, whisperBinPath } from './services/bins'
 import { createLibraryService } from './services/library'
 import { createMediaService } from './services/media'
+import { resolveStorageDirs } from './services/migrate'
 import { createModelManager } from './services/models'
 import { createPracticeService } from './services/practice'
 import { createOcrProvider } from './services/providers/ocr'
@@ -107,6 +109,21 @@ if (!app.requestSingleInstanceLock()) {
     const auroraDir = join(app.getPath('userData'), 'aurora')
     const settings = createSettingsService(auroraDir)
     bindSettings(ipcMain, settings)
+    // Plan 6 T6（Ruling U2）：启动即解析 settings.storage 的目录覆盖（迁移写入、重启生效），
+    // 后续播种/模型管理/识别/TTS/路径卡全部共用这一份解析结果。
+    const initialSettings = await settings.get()
+    const { modelsDir, exportsDir } = resolveStorageDirs(initialSettings.storage, {
+      // dev 直接读仓库 resources/models；打包态用 userData 模型目录（可被迁移覆盖）
+      modelsDir: app.isPackaged
+        ? join(auroraDir, 'models')
+        : join(app.getAppPath(), 'resources', 'models'),
+      exportsDir: join(auroraDir, 'exports')
+    })
+    bindSettingsMigrate(ipcMain, {
+      settings,
+      dialog,
+      currentDirs: { models: modelsDir, exports: exportsDir }
+    })
     const practice = createPracticeService(auroraDir)
     bindPractice(ipcMain, practice)
     bindApp(ipcMain, {
@@ -130,9 +147,6 @@ if (!app.requestSingleInstanceLock()) {
 
     // 材料库/识别管线（单实例：索引缓存进程内共享，T6/T9 复用同一 library）
     const cacheDir = join(app.getPath('userData'), 'cache')
-    const modelsDir = app.isPackaged
-      ? join(auroraDir, 'models')
-      : join(app.getAppPath(), 'resources', 'models')
     // 首次启动播种（Plan 5 T4，阻断项 I2）：打包态把 extraResources/models-seed
     // 随包资产 copy-if-missing 到 userData 模型目录（不覆盖用户资产、marker 后尊重删除）；
     // dev 直接用 resources/models 无需播种。await 在模型消费者（模型管理/识别/TTS）
@@ -149,7 +163,6 @@ if (!app.requestSingleInstanceLock()) {
         console.info(`[aurora] seeded ${seed.seeded.length} model file(s) on first run`)
       }
     }
-    const exportsDir = join(auroraDir, 'exports')
     const libraryDir = join(auroraDir, 'library')
     const library = createLibraryService(libraryDir)
     bindLibraryUpdate(ipcMain, library)

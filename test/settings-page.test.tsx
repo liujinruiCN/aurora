@@ -3,9 +3,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initI18n } from '../src/renderer/src/lib/i18n'
 import { DEFAULT_SETTINGS, type Language, type ThemePref } from '../src/shared/settings'
-import type { AppPaths } from '../src/shared/ipc'
+import type { AppPaths, MigrateResult } from '../src/shared/ipc'
 import type { ModelStatus } from '../src/shared/models'
 import { useAppStore } from '../src/renderer/src/state/app'
+import { useToastStore } from '../src/renderer/src/state/toast'
 import SettingsPage from '../src/renderer/src/modules/settings/page'
 
 const PATHS: AppPaths = {
@@ -33,6 +34,16 @@ function stubAurora() {
       paths: vi.fn(async () => ({ ...PATHS })),
       openDir: vi.fn(async () => undefined)
     },
+    settings: {
+      migrate: vi.fn(
+        async (kind: 'models' | 'exports'): Promise<MigrateResult> => ({
+          canceled: false,
+          needRestart: true,
+          target: `D:/aurora/migrated-${kind}`,
+          copiedFiles: 2
+        })
+      )
+    },
     models: {
       list: vi.fn(async () => [
         modelStatus({ id: 'whisper-base', present: true, sizeBytes: 147951465, mtimeMs: 1 }),
@@ -58,6 +69,7 @@ beforeAll(() => {
 beforeEach(() => {
   setTheme.mockClear()
   setLanguage.mockClear()
+  useToastStore.setState({ message: null })
   stubAurora()
   document.documentElement.dataset.theme = 'dark'
   useAppStore.setState({
@@ -107,5 +119,59 @@ describe('SettingsPage', () => {
     )
     fireEvent.click(screen.getByTestId('settings-open-models-dir'))
     expect(aurora.app.openDir).toHaveBeenCalledWith(PATHS.modelsDir)
+  })
+
+  it('迁移按钮两步确认后才调用 settings.migrate，并 toast 重启提示', async () => {
+    const aurora = stubAurora()
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByTestId('migrate-models'))
+
+    // 第一步只展开确认文案，不触发迁移
+    expect(screen.getByTestId('migrate-confirm-row-models')).toHaveTextContent(
+      '将复制现有文件到新目录，重启后生效'
+    )
+    expect(aurora.settings.migrate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('migrate-apply-models'))
+    expect(aurora.settings.migrate).toHaveBeenCalledWith('models')
+    await waitFor(() =>
+      expect(useToastStore.getState().message).toBe('已迁移：D:/aurora/migrated-models，重启后生效')
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('migrate-confirm-row-models')).not.toBeInTheDocument()
+    )
+  })
+
+  it('取消确认不发请求且收起确认态', () => {
+    const aurora = stubAurora()
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByTestId('migrate-exports'))
+    fireEvent.click(screen.getByTestId('migrate-cancel-exports'))
+
+    expect(aurora.settings.migrate).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('migrate-confirm-row-exports')).not.toBeInTheDocument()
+  })
+
+  it('对话框取消不提示；迁移失败 toast 错误信息', async () => {
+    const aurora = stubAurora()
+    aurora.settings.migrate.mockResolvedValueOnce({ canceled: true })
+    render(<SettingsPage />)
+
+    fireEvent.click(screen.getByTestId('migrate-models'))
+    fireEvent.click(screen.getByTestId('migrate-apply-models'))
+    await waitFor(() => expect(aurora.settings.migrate).toHaveBeenCalledTimes(1))
+    expect(useToastStore.getState().message).toBeNull()
+
+    aurora.settings.migrate.mockRejectedValueOnce(new Error('target directory must be empty'))
+    fireEvent.click(screen.getByTestId('migrate-exports'))
+    fireEvent.click(screen.getByTestId('migrate-apply-exports'))
+    await waitFor(() =>
+      expect(useToastStore.getState().message).toBe(
+        '迁移失败：target directory must be empty'
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('migrate-confirm-row-exports')).not.toBeInTheDocument()
+    )
   })
 })
