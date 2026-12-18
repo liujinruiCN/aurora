@@ -322,7 +322,8 @@ if (!app.requestSingleInstanceLock()) {
     const win = createWindow()
     // Plan 7 R（Ruling W2）：迁移后的首次启动在新 userData 运行，此时异步清理旧目录
     // （重启前旧 profile 的锁文件已释放）。AURORA_USER_DATA 场景 registryOps 为 null，
-    // 整段逻辑跳过；清理失败只告警，不阻塞启动。
+    // 整段逻辑跳过；rmdir 成功（exit 0）后才清 CleanupOld，失败保留记录下次启动重试，
+    // 不阻塞启动。
     if (registryOps) {
       void runPendingCleanup(registryOps, { currentUserData: app.getPath('userData') }).catch(
         (err: unknown) => {

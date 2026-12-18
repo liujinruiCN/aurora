@@ -35,17 +35,17 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 
 `npm run dist` 先用 electron-vite 构建，再由 electron-builder 产出 NSIS 安装包（appId `dev.aurora.app`，`oneClick=false` + 可选安装目录）：
 
-- 安装与使用（安装包）：双击 `release/Aurora Setup 0.1.1.exe` → 选择安装目录（默认当前用户，无需管理员）→ 开始菜单 / 桌面快捷方式启动；首次启动自动播种随包模型，装完即离线可用 whisper 识别与 OCR（SenseVoice / MeloTTS / paraformer 在「设置 → 模型管理」按需下载）。
-- 产物：安装包与解包目录都在 `release/`（`release/win-unpacked/` 为可运行目录，安装包为 `release/Aurora Setup 0.1.1.exe`）；均已 gitignore，不进仓库。
+- 安装与使用（安装包）：双击 `release/Aurora Setup 0.1.2.exe` → 选择安装目录（默认当前用户，无需管理员；安装目录本身可选非系统盘）→ 开始菜单 / 桌面快捷方式启动；首次启动自动播种随包模型，装完即离线可用 whisper 识别与 OCR（SenseVoice / MeloTTS / paraformer 在「设置 → 模型管理」按需下载）。
+- 产物：安装包与解包目录都在 `release/`（`release/win-unpacked/` 为可运行目录，安装包为 `release/Aurora Setup 0.1.2.exe`）；均已 gitignore，不进仓库。
 - 快速环：`npm run dist:dir` 只产出 `release/win-unpacked/`，适合迭代验收（不出安装包）。
 - 打包态验收：`npm run verify:package`（`scripts/verify-package.mjs`）——
   - 静态检查 `win-unpacked`：`resources/bin`（ffmpeg/ffprobe/whisper-cli）、`resources/models-seed`（ggml-base.bin + tessdata 两语）、asarUnpack 的 sherpa worker 三件套与 sherpa-onnx 原生 `.node`/dll、tesseract.js/tesseract.js-core（worker + WASM），以及 app.asar 内的生产依赖；
   - 启动探针：`Aurora.exe --remote-debugging-port=9333` → HTTP `/json` 取 CDP，断言页面标题、`window.aurora`、仪表盘标题、`app.paths()`（**打包态忽略 `AURORA_USER_DATA` 测试钩子**），并用包内 ffmpeg 造图跑一次真实 OCR（tesseract worker 打包态实测）；30s 超时，结束 taskkill 整棵进程树；
-  - 探针以真实 `%APPDATA%/aurora` 跑一次（打包态不允许重定向 userData），首次触发播种并写入一条 OCR 记录，脚本不清理用户库；无桌面/沙箱无法启动时按 BLOCKED 报出静态结果（`--no-probe` 仅做静态检查）。
+  - 探针以真实 userData 跑一次（打包态不允许重定向 userData）：默认 `%APPDATA%/aurora`，若注册表 `HKCU\Software\Aurora\DataRoot` 已设置则随其迁移；本机无注册表值 → 行为同默认。首次触发播种并写入一条 OCR 记录，脚本不清理用户库；无桌面/沙箱无法启动时按 BLOCKED 报出静态结果（`--no-probe` 仅做静态检查）。
 - 系统要求：Windows 10 1803+ x64（模型管理器解包 `.tar.bz2` 依赖系统 `tar`，Win10 1803 起内置 bsdtar）。
 - 网络受限时构建：Electron 本体直接取 `node_modules/electron/dist`（`electronDist`，不重新下载）；winCodeSign/NSIS 资源可设 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` 走镜像。
-- 随包资产与首次启动：`resources/bin` 全部随包；`resources/models` 只播 **ggml-base.bin + tessdata/** 最小集到 `resources/models-seed`（`.hashes.json` 与 sensevoice/tts-zh 大件不随包）。首次启动主进程 copy-if-missing 播种到 `%APPDATA%/aurora/aurora/models`（不覆盖已有文件；`.seeded-v1` marker 后不再重播，尊重用户删除）→ 装完即离线可用 whisper 与 OCR；SenseVoice / MeloTTS 语音包 / paraformer 由「设置 → 模型管理」下载。
-- 卸载（NSIS）**不清** `%APPDATA%/aurora` 用户数据（材料库/练习记录/设置/已下载模型）；彻底重置需手动删除该目录。
+- 随包资产与首次启动：`resources/bin` 全部随包；`resources/models` 只播 **ggml-base.bin + tessdata/** 最小集到 `resources/models-seed`（`.hashes.json` 与 sensevoice/tts-zh 大件不随包）。首次启动主进程 copy-if-missing 播种到用户数据模型目录（默认 `%APPDATA%/aurora/aurora/models`，迁移后为 `<DataRoot>/aurora/models`；不覆盖已有文件；`.seeded-v1` marker 后不再重播，尊重用户删除）→ 装完即离线可用 whisper 与 OCR；SenseVoice / MeloTTS 语音包 / paraformer 由「设置 → 模型管理」下载。
+- 卸载（NSIS）**不清**用户数据（默认 `%APPDATA%/aurora`；迁移后在注册表记录的自定义位置），材料库/练习记录/设置/已下载模型均保留；彻底重置需手动删除数据目录并清除 `HKCU\Software\Aurora` 注册表值。
 - 品牌图标：`resources/branding/app-icon.svg` 为唯一源，`npm run build:icon` 生成 `build/icon.ico`（16–256 多尺寸，安装包/exe/窗口）、`resources/branding/app-icon.png`（512，extraResources `branding/`，BrowserWindow 图标）与 `src/renderer/src/assets/app-icon.png`（侧栏 Logo，vite import）——三份生成物入库保证构建确定性。产物未签名（本地分发用）。
 
 ## 目录约定
@@ -53,7 +53,7 @@ Aurora 是一个纯本地的英语口语练习工作台（Electron + React + Typ
 ```text
 resources/bin/         # 原生二进制（fetch-bins）：ffmpeg.exe / ffprobe.exe / whisper/（仅 README 入库）
 resources/models/      # 开发用模型（fetch-models）：ggml-base.bin、tessdata/、sensevoice/、paraformer-zh/、tts-zh/（MeloTTS 语音包）、.hashes.json
-<userData>/            # Electron userData（Windows 默认 %APPDATA%/aurora）
+<userData>/            # Electron userData（Windows 默认 %APPDATA%/aurora，可整体迁移；位置记录于 HKCU\Software\Aurora）
 ├─ aurora/
 │  ├─ settings.json    # 主题 / 语言等持久设置
 │  ├─ library/
@@ -61,8 +61,8 @@ resources/models/      # 开发用模型（fetch-models）：ggml-base.bin、tes
 │  │  └─ weekly.json   # 本周抽题结果
 │  ├─ records/practice.json   # 提词器练习记录（积分来源之一）
 │  ├─ exports/         # 识别导出（txt/md/srt/vtt/json/csv）
-│  └─ models/          # 仅打包版使用（dev 走 resources/models）
-└─ cache/              # whisper / recognition / tts 临时产物（可随时清空）
+│  ├─ models/          # 仅打包版使用（dev 走 resources/models）
+│  └─ cache/           # whisper / recognition / tts 临时产物（可随时清空；归属数据根，随迁移走）
 ```
 
 ## 设置页模型管理
@@ -72,7 +72,12 @@ resources/models/      # 开发用模型（fetch-models）：ggml-base.bin、tes
 - 未安装：可「下载」（主进程广播进度，结束 toast 提示）或从本地文件「导入」；
 - 已安装：可「删除」（行内二次确认，不弹系统框）。
 
-OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo` 归档条目管理（解包到 `tts-zh/`，`tts-sherpa/` 为手动备用目录），作为未来内核的语音资源保留（桌面端固定系统语音，见已知限制）。存储卡可查看并打开模型 / 导出 / 用户数据三个目录，支持把模型目录与导出目录「迁移」到自定义位置（重启生效），并可查看与一键清除 TTS/识别临时缓存。
+OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo` 归档条目管理（解包到 `tts-zh/`，`tts-sherpa/` 为手动备用目录），作为未来内核的语音资源保留（桌面端固定系统语音，见已知限制）。存储卡可查看并打开模型 / 导出 / 用户数据三个目录，支持把模型目录、导出目录与**用户数据目录**「迁移」到自定义位置（重启生效）：
+
+- 用户数据目录迁移为整树复制（设置 / 模型 / 记录 / 导出 / 缓存一并带走）：复制并抽查成功后才在注册表 `HKCU\Software\Aurora` 记录新位置（`DataRoot`），重启生效；默认位置（`%APPDATA%/aurora`）不留任何文件。
+- 重启后旧目录自动清理（`CleanupOld` 注册表记录 → `rmdir`）；清理成功后才移除记录，失败保留记录并在下次启动自动重试。
+- 缓存并入数据根：TTS / 识别临时产物统一落到 `<userData>/aurora/cache`，随用户数据迁移整体走；存储卡可查看与一键清除。
+- 应用安装目录本身可在安装时选择非系统盘（NSIS 可选安装目录），安装位置与用户数据位置互不绑定。
 
 ## 已知限制
 
@@ -85,6 +90,12 @@ OCR 语言包（`tessdata/`）不在此列表管理；TTS 语音包以 `tts-melo
 - e2e 依赖 `resources/bin` 中已获取的 ffmpeg/ffprobe（teleprompter / journey spec 现场用 ffmpeg 生成测试 wav，播放前探测依赖 ffprobe）；whisper 真实 IT 依赖 whisper-cli 与 ggml-base.bin，缺失时相应用例跳过或失败。
 
 ## 更新记录
+
+### v0.1.2
+
+- 用户数据目录整体迁移：设置 → 存储将全部数据（设置/模型/记录/导出/缓存）复制到自定义位置，成功后在注册表 `HKCU\Software\Aurora` 记录新位置（`DataRoot`），重启生效；默认位置不留任何文件。
+- 重启后自动清理旧目录（`CleanupOld` 记录 → `rmdir`）：清理成功后才移除记录，失败保留记录并在下次启动重试。
+- 缓存并入数据根：TTS / 识别临时产物统一落在 `<userData>/aurora/cache`，随用户数据迁移整体走。
 
 ### v0.1.1
 

@@ -11,8 +11,9 @@ import { isAbsolute, join, normalize, resolve } from 'node:path'
  * - 校验：绝对路径 + 目标存在且是目录；缺失/非法值 → 忽略并回退默认 userData
  *   （非法但已设置的值 console.warn，指针文件时代用户可自诊断）。
  * - 迁移：复制整个 userData 树 → 写 DataRoot → 写 CleanupOld → 重启；下次启动在新根
- *   运行时异步 `rmdir /s /q` 清理旧目录（重启后旧 profile 的锁文件自然释放），随后删除
- *   CleanupOld。任何失败都不得先写注册表（复制成功是写入的前置）。
+ *   运行时异步 `rmdir /s /q` 清理旧目录（重启后旧 profile 的锁文件自然释放），rmdir
+ *   成功（exit 0）后才删除 CleanupOld；失败保留记录（告警），下次启动自动重试。
+ *   任何失败都不得先写注册表（复制成功是写入的前置）。
  * - AURORA_USER_DATA（dev/e2e）优先且完全跳过注册表：本模块的函数在测试中一律注入
  *   假 exec/spawn，绝不触碰真实 HKCU。
  */
@@ -118,11 +119,11 @@ export interface CleanupDeps {
   currentUserData: string
   /** AURORA_USER_DATA 钩子场景整体跳过（由调用方传入，便于测试） */
   skip?: boolean
-  /** 异步执行器（默认 execFile('cmd', ...)，不 detached、忽略结果） */
+  /** 异步执行器（默认 execFile('cmd', ...)，不 detached；resolve 视同 exit 0，reject 视为失败） */
   spawn?: (command: string, args: string[]) => Promise<void>
 }
 
-/** 默认执行器：cmd /c rmdir /s /q（非 detached；调用方等待结束后删 CleanupOld） */
+/** 默认执行器：cmd /c rmdir /s /q（非 detached；exit 0 resolve，非 0/启动失败 reject） */
 export function spawnRmdir(command: string, args: string[]): Promise<void> {
   return new Promise((resolvePromise, reject) => {
     execFile(command, args, { windowsHide: true }, (err) => {
@@ -134,8 +135,9 @@ export function spawnRmdir(command: string, args: string[]): Promise<void> {
 
 /**
  * 启动异步清理（W2）：CleanupOld 存在且为绝对路径、≠当前 userData、目录仍存在时
- * `cmd /c rmdir /s /q <old>`；无论成功或失败（尽力而为）都删除 CleanupOld，避免每次
- * 启动重复尝试。skip（AURORA_USER_DATA）时完全不读注册表。本函数不抛错。
+ * `cmd /c rmdir /s /q <old>`；**仅在 rmdir 成功（exit 0）后**删除 CleanupOld——失败
+ * （目录被占用/权限不足等）保留记录并告警，下次启动自动重试，旧目录不残留。skip
+ * （AURORA_USER_DATA）时完全不读注册表。本函数不抛错。
  */
 export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Promise<void> {
   if (deps.skip === true) return
@@ -165,13 +167,16 @@ export async function runPendingCleanup(ops: RegistryOps, deps: CleanupDeps): Pr
   const spawn = deps.spawn ?? spawnRmdir
   try {
     await spawn('cmd', ['/c', 'rmdir', '/s', '/q', normalized])
-    console.info(`[aurora] old user data removed: ${normalized}`)
   } catch (err) {
+    // Rider：rmdir 非 0 退出/执行失败时**保留** CleanupOld——旧目录仍在，下次启动
+    // 自动重试；失败不阻塞启动，告警留待诊断。
     console.warn(
-      `[aurora] old user data cleanup failed (${normalized}): ${(err as Error).message}`
+      `[aurora] old user data cleanup failed, will retry next boot (${normalized}): ${(err as Error).message}`
     )
+    return
   }
-  // 成功或失败都消费掉记录（失败不阻塞启动，残留目录交由用户手动处理）
+  console.info(`[aurora] old user data removed: ${normalized}`)
+  // 仅 rmdir 成功（exit 0）后才消费记录
   ops.remove(REG_VALUE_CLEANUP_OLD)
 }
 

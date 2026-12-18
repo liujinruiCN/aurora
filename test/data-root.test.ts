@@ -227,7 +227,7 @@ describe('runPendingCleanup（W2：重启后异步清理旧 userData）', () => 
     expect(info).toHaveBeenCalledTimes(1)
   })
 
-  it('清理失败（rmdir 拒绝）→ 仍消费 CleanupOld 并告警（每次启动不重复尝试）', async () => {
+  it('清理失败（rmdir 拒绝）→ 保留 CleanupOld 并告警（下次启动重试）', async () => {
     const old = join(root, 'locked-user-data')
     await mkdir(old, { recursive: true })
     const { ops, calls } = fakeOps({ [REG_VALUE_CLEANUP_OLD]: old })
@@ -238,8 +238,32 @@ describe('runPendingCleanup（W2：重启后异步清理旧 userData）', () => 
     await runPendingCleanup(ops, { currentUserData: current, spawn })
 
     expect(spawn).toHaveBeenCalledTimes(1)
-    expect(calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+    // Rider（v0.1.2）：非 0 退出不消费记录——旧目录仍在，留待下次启动重试
+    expect(calls).not.toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
     expect(warn).toHaveBeenCalledTimes(1)
+    expect(info).not.toHaveBeenCalled()
+  })
+
+  it('上次失败保留记录 → 下次启动 rmdir 成功后才清除（Rider 重试链）', async () => {
+    const old = join(root, 'retry-user-data')
+    await mkdir(old, { recursive: true })
+
+    // 第一次启动：rmdir 失败 → 记录保留
+    const first = fakeOps({ [REG_VALUE_CLEANUP_OLD]: old })
+    const failing = vi.fn(async () => {
+      throw new Error('rmdir busy')
+    })
+    await runPendingCleanup(first.ops, { currentUserData: current, spawn: failing })
+    expect(first.calls).not.toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+
+    // 第二次启动（同一注册表值仍在）：rmdir 成功 → 消费记录
+    const second = fakeOps({ [REG_VALUE_CLEANUP_OLD]: old })
+    const ok = vi.fn(async () => undefined)
+    await runPendingCleanup(second.ops, { currentUserData: current, spawn: ok })
+    expect(ok).toHaveBeenCalledTimes(1)
+    expect(second.calls).toContain(`remove:${REG_VALUE_CLEANUP_OLD}`)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(info).toHaveBeenCalledTimes(1)
   })
 
   it('skip（AURORA_USER_DATA 钩子）→ 完全不读注册表', async () => {
