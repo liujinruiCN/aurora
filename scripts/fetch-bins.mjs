@@ -34,6 +34,27 @@ function findFile(dir, name) {
   return null
 }
 
+/** 跨环境解压 zip：优先 unzip（git-bash 常见），缺失时回退 PowerShell Expand-Archive（GitHub runner / 原生 PowerShell 环境） */
+function extractZip(zip, dest) {
+  try {
+    execFileSync('unzip', ['-o', '-q', zip, '-d', dest], { stdio: 'inherit' })
+    return
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') throw err
+  }
+  const esc = (v) => v.replace(/'/g, "''")
+  execFileSync(
+    'powershell',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `Expand-Archive -Force -LiteralPath '${esc(zip)}' -DestinationPath '${esc(dest)}'`
+    ],
+    { stdio: 'inherit' }
+  )
+}
+
 // ---------------------------------------------------------------------------
 // ffmpeg / ffprobe — Jellyfin ffmpeg 8.1.3（clang-gpl），国内镜像优先，上游兜底
 // ---------------------------------------------------------------------------
@@ -71,7 +92,7 @@ function fetchFfmpeg() {
     return
   }
   const work = mkdtempSync(join(tmpdir(), 'ffmpeg-x-'))
-  execFileSync('unzip', ['-o', '-q', zip, '-d', work], { stdio: 'inherit' })
+  extractZip(zip, work)
   copyFileSync(join(work, 'ffmpeg.exe'), join(dest, 'ffmpeg.exe'))
   copyFileSync(join(work, 'ffprobe.exe'), join(dest, 'ffprobe.exe'))
   rmSync(work, { recursive: true, force: true })
@@ -102,9 +123,8 @@ const PREFETCHED_ZIP = join(tmpdir(), 'whisper-bin.zip')
 function installWhisperFromZip(zip, label) {
   const work = mkdtempSync(join(tmpdir(), 'whisper-x-'))
   try {
-    // 先做完整性校验：残缺 zip（仍在下载）直接失败，避免半包
-    execFileSync('unzip', ['-tqq', zip], { stdio: 'ignore' })
-    execFileSync('unzip', ['-o', '-q', zip, '-d', work], { stdio: 'inherit' })
+    // 解压即校验：残缺 zip 在解压阶段失败，避免半包（unzip 缺失时回退 Expand-Archive）
+    extractZip(zip, work)
     let cli = findFile(work, 'whisper-cli.exe')
     if (!cli) {
       const legacy = findFile(work, 'main.exe') // 老版本 release 用 main.exe
