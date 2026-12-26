@@ -37,10 +37,17 @@ function findFile(dir, name) {
 // ---------------------------------------------------------------------------
 // ffmpeg / ffprobe — Jellyfin ffmpeg 8.1.3（clang-gpl），国内镜像优先，上游兜底
 // ---------------------------------------------------------------------------
+// CI/海外环境：AURORA_BINS_PREFER_DIRECT=1 时上游直连优先、国内镜像兜底
+const PREFER_DIRECT = process.env['AURORA_BINS_PREFER_DIRECT'] === '1'
+
 const FFMPEG_SOURCES = [
   'https://mirror.lzu.edu.cn/jellyfin/ffmpeg/windows/8.x/8.1.3-2/win64/jellyfin-ffmpeg_8.1.3-2_portable_win64-clang-gpl.zip',
   'https://repo.jellyfin.org/files/ffmpeg/windows/8.x/8.1.3-2/win64/jellyfin-ffmpeg_8.1.3-2_portable_win64-clang-gpl.zip'
 ]
+
+function ffmpegSources() {
+  return PREFER_DIRECT ? [...FFMPEG_SOURCES].reverse() : FFMPEG_SOURCES
+}
 
 function fetchFfmpeg() {
   if (existsSync(join(dest, 'ffmpeg.exe')) && existsSync(join(dest, 'ffprobe.exe'))) {
@@ -49,7 +56,7 @@ function fetchFfmpeg() {
   }
   const zip = join(tmpdir(), 'jellyfin-ffmpeg-win64.zip')
   let downloaded = false
-  for (const url of FFMPEG_SOURCES) {
+  for (const url of ffmpegSources()) {
     try {
       curlTo(url, zip, 600)
       downloaded = true
@@ -82,6 +89,12 @@ const WHISPER_SOURCES = [
   'https://ghproxy.net/https://github.com/ggerganov/whisper.cpp/releases/latest/download/whisper-blas-bin-x64.zip',
   'https://github.com/ggerganov/whisper.cpp/releases/latest/download/whisper-blas-bin-x64.zip'
 ]
+function whisperSources() {
+  if (!PREFER_DIRECT) return WHISPER_SOURCES
+  const direct = WHISPER_SOURCES.filter((u) => !u.startsWith('https://ghproxy.net/'))
+  const proxied = WHISPER_SOURCES.filter((u) => u.startsWith('https://ghproxy.net/'))
+  return [...direct, ...proxied]
+}
 // 控制器预取路径（git bash /tmp 即系统 temp）；存在则优先解压、用毕删除
 const PREFETCHED_ZIP = join(tmpdir(), 'whisper-bin.zip')
 
@@ -131,7 +144,7 @@ function fetchWhisper() {
   }
   if (!installed) {
     const zip = join(tmpdir(), 'whisper-blas-bin-x64.zip')
-    for (const url of WHISPER_SOURCES) {
+    for (const url of whisperSources()) {
       try {
         curlTo(url, zip, 900)
         installed = installWhisperFromZip(zip, url)
